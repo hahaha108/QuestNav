@@ -4,6 +4,20 @@
 
 它只做“走到目标旁边”这件事：不自动对话、不自动接/交任务、不跳字幕、不自动完成任务。
 
+- 源码仓库：<https://github.com/hahaha108/QuestNav>
+- 发布包：<https://github.com/hahaha108/QuestNav/releases>
+- 自定义插件仓库地址（装/更新用，见下文「安装」）：
+
+```
+https://raw.githubusercontent.com/hahaha108/QuestNav/main/pluginmaster.json
+```
+
+国内网络访问 raw 慢或失败时改用：
+
+```
+https://cdn.jsdelivr.net/gh/hahaha108/QuestNav@main/pluginmaster.json
+```
+
 > ⚠️ 第三方插件违反游戏用户协议；本插件会**自动移动角色**（还可能在开始时自动召唤坐骑），属于自动化操作。
 > 是否使用、用什么账号使用，风险请自行承担。详见文末「风险提示」。
 
@@ -41,7 +55,28 @@ https://plugins.atmoomen.top/pluginmaster.json
 
 ## 安装
 
-### 方式一：直接用编译好的 DLL 作为开发插件加载（自用最省事）
+### 方式一：从自定义插件仓库安装（推荐）
+
+适合普通使用：装完以后 Dalamud 会**自动检查更新**，不用自己管文件。
+
+1. **先装 Navex**（必须）：`/xlsettings` → 第三方插件仓库 → 粘贴 `https://plugins.atmoomen.top/pluginmaster.json` → 点 `+` → 保存 → `/xlplugins` 搜索并安装 **Navex**，进游戏确认 `/nx` 能打开、导航网格就绪。
+2. 在 `/xlsettings` → 第三方插件仓库 里再添加本插件的仓库地址（二选一）：
+
+   ```
+   https://raw.githubusercontent.com/hahaha108/QuestNav/main/pluginmaster.json
+   ```
+
+   ```
+   https://cdn.jsdelivr.net/gh/hahaha108/QuestNav@main/pluginmaster.json
+   ```
+
+   （前者是源站、更新最快；国内访问 raw 慢或报错时用后者，jsDelivr 有缓存，版本刚发布时可能要等一会儿才刷新。）
+3. 打开 `/xlplugins` → 在「全部插件」里搜索 **QuestNav** → 点安装 → 启用。
+4. 进游戏后输入 `/qnav` 打开小窗口；`/qnav debug` 可输出调试信息。
+
+> 插件不会自动帮你装 Navex。没装 Navex 或 Navex 未加载时，窗口会显示「未安装/未加载 Navex」，出发按钮置灰。
+
+### 方式二：直接用编译好的 DLL 作为开发插件加载（自用/开发）
 
 1. 编译，或者取仓库的 release 包，得到 `QuestNav.dll` 和 `QuestNav.json`（必须放在同一目录）。
 2. 放到任意固定目录，例如 `D:\QuestNav\build\`。
@@ -66,7 +101,7 @@ https://plugins.atmoomen.top/pluginmaster.json
 4. 启动游戏，打开 `/xlplugins` → 「已安装 / 开发工具」里能看到 **QuestNav**。**第一次加载它是禁用状态**（新开发插件默认未启用），点开它点「启用」即可；之后再启动会自动保持启用。
 5. 进游戏后输入 `/qnav` 打开窗口。
 
-### 方式二：从源码编译
+### 方式三：从源码编译
 
 环境要求：
 
@@ -150,6 +185,16 @@ QuestNav/
 
 ---
 
+## 发布新版本（维护者备忘）
+
+1. 改 `QuestNav/QuestNav.json` 的 `AssemblyVersion`（四段数字，递增）与 `QuestNav.csproj` 的 `<Version>`；
+2. `dotnet build -c Release` 后把 `build/QuestNav.dll` + `build/QuestNav.json` 打包成 `QuestNav-vX.Y.Z.zip`；
+3. 新建 GitHub Release（tag `vX.Y.Z`）并上传该 zip；
+4. 更新仓库根目录 `pluginmaster.json`：`AssemblyVersion`、`DownloadLinkInstall` / `DownloadLinkUpdate`（指向新 zip）、`Changelog`、`LastUpdate`（unix 时间戳）→ 提交推送；
+5. 用户在 `/xlplugins` 里刷新即可看到更新（jsDelivr 地址由于缓存，可能延迟一会儿）。
+
+---
+
 ## 已知限制
 
 - **仅同一张地图内的地面移动**；跨地图、跨楼层/不同层、传送、坐飞艇等不做处理。目标不在本地图时只提示「目标不在本地图」。
@@ -174,4 +219,4 @@ QuestNav/
 - [NightmareXIV/TextAdvance](https://github.com/NightmareXIV/TextAdvance)：早期思路参考（任务实体判定、坐骑召唤写法）。
 - [goatcorp/Dalamud](https://github.com/goatcorp/Dalamud)、[FFXIVClientStructs](https://github.com/aers/FFXIVClientStructs)、[Lumina](https://github.com/NotAdam/Lumina)：框架与游戏数据结构。
 
-仅供学习交流，未附许可协议（License），转载或二次分发请先联系作者。
+本项目以 [MIT License](LICENSE) 开源，仅供学习交流。
