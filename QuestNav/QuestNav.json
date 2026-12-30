@@ -1,0 +1,15 @@
+{
+  "Author": "local",
+  "Name": "QuestNav",
+  "InternalName": "QuestNav",
+  "AssemblyVersion": "0.1.0.0",
+  "Description": "任务指路：选择进行中的任务，一键自动走到目标位置（同地图内步行/坐骑）。",
+  "ApplicableVersion": "any",
+  "DalamudApiLevel": 15,
+  "LoadRequiredState": 0,
+  "LoadSync": false,
+  "CanUnloadAsync": false,
+  "LoadPriority": 0,
+  "Punchline": "一键自动走到任务目标",
+  "AcceptsFeedback": true
+}

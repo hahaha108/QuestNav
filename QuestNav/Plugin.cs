@@ -1,0 +1,164 @@
+using Dalamud.Game.Command;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using Dalamud.Interface.Windowing;
+using QuestNav.Services;
+using QuestNav.Windows;
+
+namespace QuestNav;
+
+public sealed class Plugin : IDalamudPlugin
+{
+    public string Name => "QuestNav";
+
+    [PluginService] internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+    [PluginService] internal static ICommandManager CommandManager { get; private set; } = null!;
+    [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+    [PluginService] internal static IClientState ClientState { get; private set; } = null!;
+    [PluginService] internal static ICondition Condition { get; private set; } = null!;
+    [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
+    [PluginService] internal static IObjectTable ObjectTable { get; private set; } = null!;
+    [PluginService] internal static IFramework Framework { get; private set; } = null!;
+    [PluginService] internal static IChatGui ChatGui { get; private set; } = null!;
+
+    private const string CommandName = "/qnav";
+
+    public Configuration Config { get; }
+
+    public NavService Nav { get; } = new();
+
+    public List<QuestEntry> Quests { get; private set; } = [];
+
+    public QuestEntry? SelectedQuest { get; private set; }
+
+    private readonly WindowSystem _windowSystem = new("QuestNav");
+    private readonly MainWindow _mainWindow;
+
+    private int _frame;
+    private DateTime _lastRefresh = DateTime.MinValue;
+
+    public Plugin()
+    {
+        Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+
+        _mainWindow = new MainWindow(this);
+        _windowSystem.AddWindow(_mainWindow);
+
+        CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
+        {
+            HelpMessage = "QuestNav: /qnav 开关窗口；/qnav debug 输出调试信息到日志",
+            ShowInHelp = true,
+        });
+
+        PluginInterface.UiBuilder.Draw += _windowSystem.Draw;
+        PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
+        Framework.Update += OnFrameworkUpdate;
+
+        Log.Information("[QuestNav] loaded");
+    }
+
+    public void Dispose()
+    {
+        try { if (Nav.State == NavState.Travelling) Nav.Stop("插件重载/卸载，已停止", false); } catch { }
+        Framework.Update -= OnFrameworkUpdate;
+        PluginInterface.UiBuilder.Draw -= _windowSystem.Draw;
+        PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
+        CommandManager.RemoveHandler(CommandName);
+        _windowSystem.RemoveAllWindows();
+        _mainWindow.Dispose();
+    }
+
+    private void ToggleMainUi() => _mainWindow.Toggle();
+
+    private void OnCommand(string command, string args)
+    {
+        args = (args ?? "").Trim().ToLowerInvariant();
+        if (args == "debug")
+        {
+            var dump = QuestService.DumpDebug();
+            Log.Information(dump);
+            ChatGui.Print("[QuestNav] debug dump 已写入日志 (/xllog)");
+            return;
+        }
+
+        _mainWindow.Toggle();
+    }
+
+    public void SelectQuest(QuestEntry q)
+    {
+        SelectedQuest = q;
+        if (Config.SelectedQuestRowId != q.RowId)
+        {
+            Config.SelectedQuestRowId = q.RowId;
+            Config.Save();
+        }
+    }
+
+    private void RefreshQuests()
+    {
+        var list = QuestService.GetActiveQuests();
+        foreach (var q in list) QuestService.ResolveTarget(q);
+
+        Quests = list;
+
+        // restore selection
+        QuestEntry? sel = null;
+        if (Config.SelectedQuestRowId != 0)
+            sel = list.FirstOrDefault(x => x.RowId == Config.SelectedQuestRowId);
+        sel ??= list.FirstOrDefault(x => x.IsMsq) ?? list.FirstOrDefault();
+        SelectedQuest = sel;
+        if (sel != null && Config.SelectedQuestRowId != sel.RowId)
+        {
+            Config.SelectedQuestRowId = sel.RowId;
+            Config.Save();
+        }
+    }
+
+    private void OnFrameworkUpdate(IFramework framework)
+    {
+        _frame++;
+
+        try
+        {
+            if ((DateTime.UtcNow - _lastRefresh).TotalMilliseconds > 700 || Quests.Count == 0)
+            {
+                _lastRefresh = DateTime.UtcNow;
+                RefreshQuests();
+            }
+
+            Nav.Tick();
+
+            if (NavService.HotkeyPressedEdge(Config) && NavService.IsForegroundGame())
+            {
+                ToggleTravel();
+            }
+        }
+        catch (Exception e)
+        {
+            Log.Error(e, "[QuestNav] framework tick error");
+        }
+    }
+
+    public void ToggleTravel()
+    {
+        if (Nav.State == NavState.Travelling)
+        {
+            Nav.Stop("已手动停止");
+            return;
+        }
+
+        if (SelectedQuest == null)
+        {
+            ChatGui.Print("[QuestNav] 没有可用的任务目标");
+            return;
+        }
+
+        var ok = Nav.Start(SelectedQuest);
+        if (!ok)
+        {
+            ChatGui.Print($"[QuestNav] {Nav.Status}");
+            Log.Information($"[QuestNav] cannot start: {Nav.Status}");
+        }
+    }
+}
