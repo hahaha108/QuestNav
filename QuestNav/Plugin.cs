@@ -38,8 +38,12 @@ public sealed class Plugin : IDalamudPlugin
     private int _frame;
     private DateTime _lastRefresh = DateTime.MinValue;
 
+    /// <summary>当前插件实例（供服务读取配置）。</summary>
+    internal static Plugin Instance { get; private set; } = null!;
+
     public Plugin()
     {
+        Instance = this;
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
 
         _mainWindow = new MainWindow(this);

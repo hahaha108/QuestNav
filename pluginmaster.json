@@ -3,10 +3,10 @@
     "Author": "hahaha108",
     "Name": "QuestNav",
     "InternalName": "QuestNav",
-    "Punchline": "一键自动走到任务目标（需要 Navex）",
-    "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持自动坐骑、接近终点自动下马、手动移动即停。仅同地图内地面移动。依赖 Navex 寻路插件：请先安装并启用 Navex，并等待当前地图导航网格构建完成；未安装 Navex 时本插件无法出发。",
+    "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
+    "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.1.0.0",
+    "AssemblyVersion": "0.2.0.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.1.0/QuestNav-v0.1.0.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.1.0/QuestNav-v0.1.0.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.0/QuestNav-v0.2.0.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.0/QuestNav-v0.2.0.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "首个版本：任务下拉框（默认主线）、一键出发（Alt+Q）、自动坐骑/下马、手动移动即停、到达/取消提示。需要 Navex。",
-    "LastUpdate": 1798648277
+    "Changelog": "v0.2.0：寻路引擎改用 MappingTheRealm（MTR），支持跨地图自动前往；新增区域型目标精确点位表 spots.json（区域圈内指定地点直达）；多目标优先最近；窗口新增跨图付费传送开关；修复 MTR 使用传送门/电梯/切图时被误判为对话而取消的问题。",
+    "LastUpdate": 1798723014
   }
 ]

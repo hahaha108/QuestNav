@@ -90,10 +90,24 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.TextWrapped($"状态：{nav.Status}");
         }
 
+        // ---- cross-map paid teleport toggle ----
+        var allowTp = _plugin.Config.AllowTeleport;
+        if (ImGui.Checkbox("跨图时允许付费传送（消耗金币）", ref allowTp))
+        {
+            _plugin.Config.AllowTeleport = allowTp;
+            _plugin.Config.Save();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("允许 MappingTheRealm 在跨图路线中使用大水晶传送；关闭时只走不花钱的路线。");
+
         if (sel != null && sel.Target.HasValue && Plugin.ObjectTable.LocalPlayer != null)
         {
             var d = Vector3.Distance(Plugin.ObjectTable.LocalPlayer.Position, sel.Target.Value);
             ImGui.TextDisabled($"目标距离：{d:F0} 米");
+        }
+        else if (sel != null)
+        {
+            ImGui.TextDisabled("目标不在本地图：出发会先跨图前往目标所在区域");
         }
     }
 

@@ -2,66 +2,100 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Ipc;
-using FFXIVClientStructs.FFXIV.Client.Game;
-using FFXIVClientStructs.FFXIV.Client.Game.UI;
 
 namespace QuestNav.Services;
 
 public enum NavState { Idle, Travelling }
 
+/// <summary>
+/// 传给 MappingTheRealm 的移动选项子集（字段名与 MTR 的 MovementOptions 一致）。
+/// 默认只步行 / 坐骑 / 城内传送网；花钱的大水晶传送由配置开关决定。
+/// </summary>
+public sealed class MtrMoveOptions
+{
+    public bool? UseAethernet { get; set; }
+    public bool? UseAetherytes { get; set; }
+    public bool? UseChocoboPorter { get; set; }
+    public bool? PreferCheapest { get; set; }
+    public bool? ReplaceOwnRoute { get; set; }
+    public bool? QueueIfBusy { get; set; }
+}
+
 public sealed class NavService
 {
+    private readonly ICallGateSubscriber<int> _apiVersion;
     private readonly ICallGateSubscriber<bool> _isReady;
-    private readonly ICallGateSubscriber<Vector3, int, float, ulong> _moveTo;
-    private readonly ICallGateSubscriber<object> _moveStop;
-    private readonly ICallGateSubscriber<ulong> _currentPlanId;
+    private readonly ICallGateSubscriber<uint, Vector3, float, bool, MtrMoveOptions, Task> _pathToArea;
+    private readonly ICallGateSubscriber<uint, MtrMoveOptions, Task> _pathToTerritory;
+    private readonly ICallGateSubscriber<object> _stop;
+    private readonly ICallGateSubscriber<string> _getStatus;
 
     public NavState State { get; private set; } = NavState.Idle;
     public string Status { get; private set; } = "待机";
     public Vector3? Target { get; private set; }
     public string TargetQuestName { get; private set; } = "";
     public DateTime StartedAt { get; private set; }
-    private DateTime _lastMountTry = DateTime.MinValue;
-    private DateTime _lastDismountTry = DateTime.MinValue;
+
+    private Task? _task;
+    private QuestEntry? _quest;
+    private readonly Queue<(uint Territory, Vector3? Pos)> _candidates = new();
+    private bool _crossLeg;
+    private uint _legTerritory;
+    private DateTime _legStartedAt;
 
     public NavService()
     {
-        _isReady = Plugin.PluginInterface.GetIpcSubscriber<bool>("Navex.Nav.IsReady");
-        _moveTo = Plugin.PluginInterface.GetIpcSubscriber<Vector3, int, float, ulong>("Navex.Move.To");
-        _moveStop = Plugin.PluginInterface.GetIpcSubscriber<object>("Navex.Move.Stop");
-        _currentPlanId = Plugin.PluginInterface.GetIpcSubscriber<ulong>("Navex.Move.CurrentPlanID");
+        _apiVersion = Plugin.PluginInterface.GetIpcSubscriber<int>("MappingTheRealm.ApiVersion");
+        _isReady = Plugin.PluginInterface.GetIpcSubscriber<bool>("MappingTheRealm.IsReady");
+        _pathToArea = Plugin.PluginInterface.GetIpcSubscriber<uint, Vector3, float, bool, MtrMoveOptions, Task>("MappingTheRealm.PathToArea");
+        _pathToTerritory = Plugin.PluginInterface.GetIpcSubscriber<uint, MtrMoveOptions, Task>("MappingTheRealm.PathToTerritory");
+        _stop = Plugin.PluginInterface.GetIpcSubscriber<object>("MappingTheRealm.Stop");
+        _getStatus = Plugin.PluginInterface.GetIpcSubscriber<string>("MappingTheRealm.GetNavigationStatus");
     }
 
-    public bool NavexAvailable
+    public bool MtrAvailable
     {
         get
         {
-            try { return _isReady.HasFunction; }
+            try { return _apiVersion.HasFunction; }
             catch { return false; }
         }
     }
 
-    public bool MeshReady
+    public bool Ready
     {
         get
         {
-            try { return _isReady.HasFunction && _isReady.InvokeFunc(); }
+            try { return MtrAvailable && _isReady.InvokeFunc(); }
             catch { return false; }
         }
+    }
+
+    private MtrMoveOptions BuildOptions()
+    {
+        return new MtrMoveOptions
+        {
+            UseAethernet = true,
+            UseAetherytes = Plugin.Instance?.Config?.AllowTeleport ?? false,
+            UseChocoboPorter = false,
+            PreferCheapest = true,
+            ReplaceOwnRoute = true,
+            QueueIfBusy = false,
+        };
     }
 
     /// <summary>检查是否被游戏状态阻止，返回 null 表示可出发。</summary>
     public string? GetBlockReason(QuestEntry q)
     {
         if (!Plugin.ClientState.IsLoggedIn || Plugin.ObjectTable.LocalPlayer == null) return "未登录";
-        if (!NavexAvailable) return "未安装/未加载 Navex";
-        if (!MeshReady) return "导航网格准备中…";
+        if (!MtrAvailable) return "未安装/未加载 MappingTheRealm";
+        if (!Ready) return "MappingTheRealm 正在加载…";
         if (Plugin.Condition[ConditionFlag.Unconscious]) return "角色死亡";
         if (IsBusy()) return "对话/过场中";
         if (Plugin.Condition[ConditionFlag.BoundByDuty] || Plugin.Condition[ConditionFlag.BoundByDuty56]) return "副本中不可用";
         if (Plugin.Condition[ConditionFlag.InCombat]) return "战斗中不可用";
         if (q == null) return "未选择任务";
-        if (!q.Target.HasValue) return "目标不在本地图";
+        if (!q.Target.HasValue && !QuestService.HasCandidateTargets(q)) return "目标不在本地图（找不到可前往的区域）";
         return null;
     }
 
@@ -82,6 +116,35 @@ public sealed class NavService
             || Plugin.Condition[ConditionFlag.BetweenAreas51];
     }
 
+    /// <summary>
+    /// 行进中真正需要中断的对话/过场状态。
+    /// 不包含 Occupied/OccupiedInEvent/BetweenAreas 等：MTR 自己使用传送门、电梯、城内传送网、
+    /// 切图时会短暂置上这些状态，不能因此把正在执行的路线取消。
+    /// </summary>
+    private static bool IsInterruptBusy()
+    {
+        return Plugin.Condition[ConditionFlag.OccupiedInCutSceneEvent]
+            || Plugin.Condition[ConditionFlag.WatchingCutscene]
+            || Plugin.Condition[ConditionFlag.WatchingCutscene78];
+    }
+
+    private string ReadRawStatus()
+    {
+        try { return _getStatus.InvokeFunc() ?? ""; }
+        catch { return ""; }
+    }
+
+    /// <summary>MTR 正在进行传送/切图/传送门等步骤时，不按“对话/过场”中断。</summary>
+    private static bool IsTransitionStatus(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return false;
+        var s = raw.ToLowerInvariant();
+        return s.Contains("teleport") || s.Contains("warp") || s.Contains("portal")
+            || s.Contains("aether") || s.Contains("territory") || s.Contains("moon")
+            || s.Contains("eventpath") || s.Contains("chocobo") || s.Contains("return")
+            || s.Contains("transfer") || s.Contains("zone");
+    }
+
     public bool Start(QuestEntry q)
     {
         var block = GetBlockReason(q);
@@ -93,47 +156,84 @@ public sealed class NavService
 
         if (State == NavState.Travelling) StopInternal("重新开始", false);
 
-        var target = q.Target!.Value;
-        var player0 = Plugin.ObjectTable.LocalPlayer;
-        if (player0 != null)
+        _quest = q;
+        TargetQuestName = q.Name;
+
+        var player = Plugin.ObjectTable.LocalPlayer;
+        if (q.Target.HasValue && player != null)
         {
-            var d0 = HorizontalDistance(player0.Position, target);
-            if (d0 <= 3f && Math.Abs(player0.Position.Y - target.Y) <= 4f)
+            var t = q.Target.Value;
+            var d = HorizontalDistance(player.Position, t);
+            if (d <= 3f && Math.Abs(player.Position.Y - t.Y) <= 4f)
             {
-                Status = $"已在「{q.Name}」附近（{d0:F0} 米）";
+                Status = $"已在「{q.Name}」附近（{d:F0} 米）";
                 return false;
             }
         }
 
-        ulong planId = 0;
+        _candidates.Clear();
+        foreach (var c in QuestService.GetCandidateTerritories(q)) _candidates.Enqueue(c);
+
+        State = NavState.Travelling;
+        StartedAt = DateTime.UtcNow;
+
+        if (q.Target.HasValue) return StartLocalLeg(q.Target.Value);
+        return StartNextCandidateLeg();
+    }
+
+    private bool StartLocalLeg(Vector3 pos)
+    {
+        var territory = (uint)Plugin.ClientState.TerritoryType;
         try
         {
-            planId = _moveTo.InvokeFunc(target, 1, 2.0f); // mode 1 = Ground
+            // 用 PathToArea（半径 4m、忽略高度）：任务标记坐标常常略偏离可行走网格，PathTo 会报 goal off mesh
+            _task = _pathToArea.InvokeFunc(territory, pos, 4f, false, BuildOptions());
         }
         catch (Exception e)
         {
-            Plugin.Log.Error(e, "[QuestNav] Navex Move.To failed");
-            Status = "启动寻路失败：" + e.Message;
+            Plugin.Log.Error(e, "[QuestNav] MappingTheRealm PathTo failed");
+            StopInternal("启动寻路失败：" + e.Message);
             return false;
         }
 
-        Target = target;
-        TargetQuestName = q.Name;
-        State = NavState.Travelling;
-        StartedAt = DateTime.UtcNow;
-        _lastMountTry = DateTime.MinValue;
-        _lastDismountTry = DateTime.MinValue;
-        Status = $"前往「{q.Name}」…";
+        _crossLeg = false;
+        Target = pos;
+        _legStartedAt = DateTime.UtcNow;
+        Status = $"前往「{TargetQuestName}」…";
+        Plugin.Log.Information($"[QuestNav] Start local -> {TargetQuestName} at {pos} (territory {territory})");
+        return true;
+    }
 
-        var player = Plugin.ObjectTable.LocalPlayer;
-        if (player != null)
+    private bool StartNextCandidateLeg()
+    {
+        var current = (uint)Plugin.ClientState.TerritoryType;
+        while (_candidates.Count > 0)
         {
-            var d = HorizontalDistance(player.Position, target);
-            if (d > 30f) TryMount();
+            var (territory, pos) = _candidates.Dequeue();
+            if (territory == current) continue;
+            try
+            {
+                _task = pos.HasValue
+                    ? _pathToArea.InvokeFunc(territory, pos.Value, 4f, false, BuildOptions())
+                    : _pathToTerritory.InvokeFunc(territory, BuildOptions());
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.Warning(e, $"[QuestNav] MappingTheRealm travel to territory {territory} failed");
+                continue;
+            }
+
+            _crossLeg = true;
+            _legTerritory = territory;
+            _legStartedAt = DateTime.UtcNow;
+            Target = null;
+            Status = $"跨区域前往目标（区域 {territory}）…";
+            Plugin.Log.Information($"[QuestNav] Start cross-zone leg -> territory {territory} pos={(pos.HasValue ? pos.Value.ToString() : "auto")}");
+            return true;
         }
 
-        Plugin.Log.Information($"[QuestNav] Start -> {q.Name} at {target} plan={planId}");
-        return true;
+        StopInternal("无法前往目标所在区域（没有可用的跨图路线）");
+        return false;
     }
 
     public void Stop(string reason, bool notify = true)
@@ -144,11 +244,14 @@ public sealed class NavService
 
     private void StopInternal(string reason, bool notify = true)
     {
-        try { _moveStop.InvokeAction(); }
-        catch (Exception e) { Plugin.Log.Warning(e, "[QuestNav] Navex Move.Stop failed"); }
+        try { _stop.InvokeAction(); }
+        catch (Exception e) { Plugin.Log.Debug(e, "[QuestNav] MappingTheRealm Stop failed"); }
         State = NavState.Idle;
         Status = reason;
         Target = null;
+        _task = null;
+        _quest = null;
+        _candidates.Clear();
         Plugin.Log.Information($"[QuestNav] Stop: {reason}");
         if (notify && !string.IsNullOrEmpty(reason))
         {
@@ -186,24 +289,9 @@ public sealed class NavService
             return;
         }
 
-        if (IsBusy() && (DateTime.UtcNow - StartedAt).TotalSeconds > 1.5)
+        if (IsBusy() && (DateTime.UtcNow - StartedAt).TotalSeconds > 1.5 && IsInterruptBusy() && !IsTransitionStatus(ReadRawStatus()))
         {
             StopInternal("对话/过场中，已取消");
-            return;
-        }
-
-        if (Target == null)
-        {
-            StopInternal("无目标");
-            return;
-        }
-
-        var pos = player.Position;
-        var tgt = Target.Value;
-        var dH = HorizontalDistance(pos, tgt);
-        if (dH <= 3f && Math.Abs(pos.Y - tgt.Y) <= 4f)
-        {
-            StopInternal($"已到达「{TargetQuestName}」附近");
             return;
         }
 
@@ -213,113 +301,90 @@ public sealed class NavService
             return;
         }
 
-        // 快到了就自动下坐骑，方便交互
-        if (dH <= 12f)
+        if (_task == null)
         {
-            if (Plugin.Condition[ConditionFlag.Mounted])
-            {
-                TryDismount();
-            }
-        }
-        else if (dH > 40f && (DateTime.UtcNow - _lastMountTry).TotalSeconds > 4.0)
-        {
-            // 中途被打下坐骑时自动再召唤（TryMount 内部会自己判断能不能骑）
-            TryMount();
+            StopInternal("无寻路任务");
+            return;
         }
 
-        // plan 自己结束了(卡住/不可达) —— 启动 2 秒后再判断
-        if ((DateTime.UtcNow - StartedAt).TotalSeconds > 2.0)
+        if (_task.IsFaulted)
         {
-            try
+            var ex = _task.Exception?.GetBaseException();
+            Plugin.Log.Warning($"[QuestNav] route failed (crossLeg={_crossLeg}): {ex?.Message}");
+            if (_crossLeg)
             {
-                var pid = _currentPlanId.InvokeFunc();
-                if (pid == 0 && State == NavState.Travelling)
+                // 这条跨图路线走不通，试下一个候选区域
+                StartNextCandidateLeg();
+            }
+            else
+            {
+                StopInternal("寻路失败（可能无法到达）");
+            }
+            return;
+        }
+
+        if (_task.IsCanceled)
+        {
+            StopInternal("寻路被取消");
+            return;
+        }
+
+        if (_task.IsCompleted)
+        {
+            if (_crossLeg)
+            {
+                Plugin.Log.Information($"[QuestNav] arrived territory {_legTerritory}, territory now {Plugin.ClientState.TerritoryType}");
+                if (_quest != null) QuestService.ResolveTarget(_quest);
+                if (_quest?.Target is { } t)
                 {
-                    StopInternal("寻路已结束（可能无法到达）");
+                    StartLocalLeg(t);
                 }
+                else
+                {
+                    StartNextCandidateLeg();
+                }
+                return;
             }
-            catch { }
+
+            StopInternal($"已到达「{TargetQuestName}」附近");
+            return;
         }
+
+        // 进行中：超时保护 + 刷新状态文案
+        if ((DateTime.UtcNow - _legStartedAt).TotalSeconds > 300)
+        {
+            StopInternal("寻路超时，已取消");
+            return;
+        }
+
+        UpdateRunningStatus();
     }
 
-    // ---------- mount ----------
-
-    private static string? _mountName;
-    private static bool _mountNameResolved;
-
-    private unsafe void TryMount()
+    private void UpdateRunningStatus()
     {
-        _lastMountTry = DateTime.UtcNow;
-        if (Plugin.Condition[ConditionFlag.Mounted]) return;
-        if (Plugin.Condition[ConditionFlag.Casting] || Plugin.Condition[ConditionFlag.MountOrOrnamentTransition]) return;
-        if (Plugin.Condition[ConditionFlag.InCombat]) return;
-
-        try
-        {
-            var am = ActionManager.Instance();
-            if (am == null) return;
-            if (am->GetActionStatus(ActionType.GeneralAction, 9) != 0) return;
-
-            var name = GetAnyUnlockedMountName();
-            if (name == null) return;
-
-            Plugin.Log.Information($"[QuestNav] summoning mount: {name}");
-            Plugin.CommandManager.ProcessCommand($"/mount \"{name}\"");
-        }
-        catch (Exception e)
-        {
-            Plugin.Log.Warning(e, "[QuestNav] TryMount failed");
-        }
+        string raw;
+        try { raw = _getStatus.InvokeFunc() ?? ""; }
+        catch { raw = ""; }
+        var s = TranslateStatus(raw);
+        Status = _crossLeg ? $"跨区域前往「{TargetQuestName}」：{s}" : $"前往「{TargetQuestName}」：{s}";
     }
 
-    private unsafe void TryDismount()
+    private static string TranslateStatus(string raw)
     {
-        if ((DateTime.UtcNow - _lastDismountTry).TotalSeconds < 2.0) return;
-        _lastDismountTry = DateTime.UtcNow;
-        try
+        return raw switch
         {
-            if (!Plugin.Condition[ConditionFlag.Mounted]) return;
-            if (Plugin.Condition[ConditionFlag.Casting] || Plugin.Condition[ConditionFlag.MountOrOrnamentTransition]) return;
-
-            var am = ActionManager.Instance();
-            if (am == null) return;
-            Plugin.Log.Information("[QuestNav] dismounting near target");
-            am->UseAction(ActionType.GeneralAction, 9); // 再按一次坐骑键 = 下坐骑
-        }
-        catch (Exception e)
-        {
-            Plugin.Log.Warning(e, "[QuestNav] TryDismount failed");
-        }
-    }
-
-    private static unsafe string? GetAnyUnlockedMountName()
-    {
-        if (_mountNameResolved) return _mountName;
-        _mountNameResolved = true;
-        try
-        {
-            var ps = PlayerState.Instance();
-            if (ps == null) return null;
-            var sheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Mount>();
-            if (sheet == null) return null;
-
-            foreach (var row in sheet)
-            {
-                if (row.RowId == 0) continue;
-                string n;
-                try { n = row.Singular.ToString(); } catch { continue; }
-                if (string.IsNullOrWhiteSpace(n)) continue;
-                if (!ps->IsMountUnlocked(row.RowId)) continue;
-                _mountName = n;
-                break;
-            }
-        }
-        catch (Exception e)
-        {
-            Plugin.Log.Warning(e, "[QuestNav] GetAnyUnlockedMountName failed");
-        }
-
-        return _mountName;
+            "Walking" or "Move" => "步行中",
+            "Flying" => "飞行中",
+            "Pathfinding" or "Planning" => "规划路线",
+            "WaitingForMesh" => "等待地图数据",
+            "Teleporting" => "传送中",
+            "WaitingForTerritory" => "切换地图中",
+            "UseAethernet" => "使用城内传送网",
+            "UseChocoboPorter" => "乘陆行鸟",
+            "UseWarp" or "UsePortal" or "UseMoonTravel" or "UseEventPathMove" => "使用捷径/传送门",
+            "" => "移动中",
+            _ => raw,
+        };
     }
 
     // ---------- input ----------

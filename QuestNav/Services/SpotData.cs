@@ -1,0 +1,172 @@
+using System.Numerics;
+using System.Reflection;
+using System.Text.Json;
+
+namespace QuestNav.Services;
+
+/// <summary>
+/// 区域型目标的精确点位表（spots.json，随插件内嵌）。
+/// 由 scripts/build_spots.js 从 Questionable QuestPaths + 游戏数据导出的 area-keys.json 生成：
+/// 只包含游戏里目标为“区域圈”（Level Type=51、半径 >= 20）的任务步骤；
+/// 普通对话/拾取等目标有确定的游戏坐标，运行时直接读游戏 HUD 标记，不在表里。
+/// key = "&lt;QuestId&gt;:&lt;Sequence&gt;"（QuestId 为 QuestWork.QuestId，不是 0x10000| 后的 RowId）。
+/// 每条记录: [territoryId, x, y, z, dataId]；同一序列可能对应多个区域圈/多个候选点。
+/// </summary>
+public static class SpotData
+{
+    private static Dictionary<string, Spot[]>? _spots;
+    private static int _total;
+
+    public readonly record struct Spot(ushort Territory, Vector3 Position, uint DataId);
+
+    private static Dictionary<string, Spot[]> Load()
+    {
+        var dict = new Dictionary<string, Spot[]>(StringComparer.OrdinalIgnoreCase);
+        var total = 0;
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            var resName = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith("spots.json", StringComparison.OrdinalIgnoreCase));
+            if (resName == null)
+            {
+                Plugin.Log.Warning("[QuestNav] spots.json resource missing");
+                return dict;
+            }
+            using var stream = asm.GetManifestResourceStream(resName);
+            if (stream == null) return dict;
+            using var doc = JsonDocument.Parse(stream);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return dict;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name.StartsWith('_')) continue;
+                if (prop.Value.ValueKind != JsonValueKind.Array) continue;
+                var list = new List<Spot>();
+                foreach (var item in prop.Value.EnumerateArray())
+                {
+                    try
+                    {
+                        Spot s;
+                        if (item.ValueKind == JsonValueKind.Array)
+                        {
+                            if (item.GetArrayLength() < 4) continue;
+                            var terr = item[0].GetUInt16();
+                            var x = item[1].GetSingle();
+                            var y = item[2].GetSingle();
+                            var z = item[3].GetSingle();
+                            var dataId = item.GetArrayLength() >= 5 ? item[4].GetUInt32() : 0u;
+                            s = new Spot(terr, new Vector3(x, y, z), dataId);
+                        }
+                        else if (item.ValueKind == JsonValueKind.Object)
+                        {
+                            var terr = ReadUShort(item, "t", "territory");
+                            var x = item.GetProperty("x").GetSingle();
+                            var y = item.GetProperty("y").GetSingle();
+                            var z = item.GetProperty("z").GetSingle();
+                            var dataId = ReadUInt(item, "d", "dataId");
+                            s = new Spot(terr, new Vector3(x, y, z), dataId);
+                        }
+                        else continue;
+                        if (s.Territory == 0 || !float.IsFinite(s.Position.X) || !float.IsFinite(s.Position.Y) || !float.IsFinite(s.Position.Z)) continue;
+                        list.Add(s);
+                    }
+                    catch (Exception ex)
+                    {
+                        Plugin.Log.Warning($"[QuestNav] spot entry '{prop.Name}' invalid: {ex.Message}");
+                    }
+                }
+                if (list.Count > 0)
+                {
+                    dict[prop.Name] = list.ToArray();
+                    total += list.Count;
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning($"[QuestNav] SpotData load failed: {e.Message}");
+        }
+        _total = total;
+        Plugin.Log.Information($"[QuestNav] spots loaded: {total} points / {dict.Count} quest-steps");
+        return dict;
+    }
+
+    private static ushort ReadUShort(JsonElement e, string a, string b)
+    {
+        if (e.TryGetProperty(a, out var p) && p.ValueKind == JsonValueKind.Number) return p.GetUInt16();
+        if (e.TryGetProperty(b, out p) && p.ValueKind == JsonValueKind.Number) return p.GetUInt16();
+        return 0;
+    }
+
+    private static uint ReadUInt(JsonElement e, string a, string b)
+    {
+        if (e.TryGetProperty(a, out var p) && p.ValueKind == JsonValueKind.Number) return p.GetUInt32();
+        if (e.TryGetProperty(b, out p) && p.ValueKind == JsonValueKind.Number) return p.GetUInt32();
+        return 0;
+    }
+
+    private static Dictionary<string, Spot[]> Spots => _spots ??= Load();
+
+    public static int Count => Spots.Count == 0 ? 0 : _total;
+
+    /// <summary>某个任务步骤（区域型目标）的全部候选精确点位。</summary>
+    public static Spot[] Get(ushort gameId, byte sequence)
+    {
+        return Spots.TryGetValue($"{gameId}:{sequence}", out var arr) ? arr : Array.Empty<Spot>();
+    }
+
+    /// <summary>
+    /// 在候选点中挑选属于当前 HUD 区域圈（territory 相同、水平距离在圈内）且离玩家最近的点位。
+    /// 用于“区域型目标”的精准定位；多区域/多候选点序列也能正确落到当前所选区域圈里。
+    /// </summary>
+    public static bool TryPickInCircle(ushort gameId, byte sequence, ushort territory, Vector3 center, float radius, Vector3 from, out Spot spot)
+    {
+        spot = default;
+        var arr = Get(gameId, sequence);
+        if (arr.Length == 0) return false;
+        var found = false;
+        float best = float.MaxValue;
+        foreach (var s in arr)
+        {
+            if (s.Territory != territory) continue;
+            var dx = s.Position.X - center.X;
+            var dz = s.Position.Z - center.Z;
+            var d = dx * dx + dz * dz;
+            var limit = radius + 5f;
+            if (d > limit * limit) continue;
+            var dxp = s.Position.X - from.X;
+            var dzp = s.Position.Z - from.Z;
+            var dp = dxp * dxp + dzp * dzp;
+            if (dp < best)
+            {
+                best = dp;
+                spot = s;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    /// <summary>在当前地图的候选点中选离玩家最近的一个（HUD 标记缺失时的兜底）。</summary>
+    public static bool TryPickNearest(ushort gameId, byte sequence, ushort territory, Vector3 from, out Spot spot)
+    {
+        spot = default;
+        var arr = Get(gameId, sequence);
+        if (arr.Length == 0) return false;
+        var found = false;
+        float best = float.MaxValue;
+        foreach (var s in arr)
+        {
+            if (s.Territory != territory) continue;
+            var dx = s.Position.X - from.X;
+            var dz = s.Position.Z - from.Z;
+            var d = dx * dx + dz * dz;
+            if (d < best)
+            {
+                best = d;
+                spot = s;
+                found = true;
+            }
+        }
+        return found;
+    }
+}
