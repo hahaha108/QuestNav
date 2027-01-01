@@ -13,25 +13,37 @@ internal static unsafe class Underwater
 {
     private const int WaterMaterial = 48128;
 
-    public static bool IsUnderwater(Vector3 pos)
+    public static bool IsUnderwater(Vector3 pos) => IsUnderwater(pos, out _);
+
+    public static bool IsUnderwater(Vector3 pos, out string detail)
     {
+        detail = "";
         try
         {
             var framework = Framework.Instance();
-            if (framework == null || framework->BGCollisionModule == null) return false;
+            if (framework == null || framework->BGCollisionModule == null)
+            {
+                detail = "no collision module";
+                return false;
+            }
 
             var origin = pos + Vector3.UnitY * 400f;
             var direction = -Vector3.UnitY;
             RaycastHit hit;
             var filter = new RaycastMaterialFilter { Mask = (uint)WaterMaterial, Value = (uint)WaterMaterial };
             if (!framework->BGCollisionModule->RaycastMaterialFilter(&hit, &origin, &direction, 400f, -1, (int*)&filter))
+            {
+                detail = $"no water hit from y={origin.Y:F1} down 400";
                 return false;
+            }
+            detail = $"hit mat={hit.Material} at ({hit.Point.X:F1},{hit.Point.Y:F1},{hit.Point.Z:F1})";
             if ((hit.Material & (uint)WaterMaterial) != (uint)WaterMaterial)
                 return false;
             return hit.Point.Y > pos.Y + 1.5f;
         }
-        catch
+        catch (Exception e)
         {
+            detail = "raycast failed: " + e.Message;
             return false;
         }
     }

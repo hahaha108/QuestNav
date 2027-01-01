@@ -44,6 +44,7 @@ public sealed class NavService
     private bool _crossArrivesAtTarget;
     private Vector3? _crossTargetPos;
     private bool _localUnderwater;
+    private bool _underwaterRetryDone;
     private uint _legTerritory;
     private DateTime _legStartedAt;
     private DateTime _playerMissingSince;
@@ -187,15 +188,17 @@ public sealed class NavService
 
         State = NavState.Travelling;
         StartedAt = DateTime.UtcNow;
+        _underwaterRetryDone = false;
 
         if (q.Target.HasValue) return StartLocalLeg(q.Target.Value);
         return StartNextCandidateLeg();
     }
 
-    private bool StartLocalLeg(Vector3 pos)
+    private bool StartLocalLeg(Vector3 pos, bool forceUnderwater = false)
     {
         var territory = (uint)Plugin.ClientState.TerritoryType;
-        var underwater = Underwater.IsUnderwater(pos);
+        var probe = "";
+        var underwater = forceUnderwater || Underwater.IsUnderwater(pos, out probe);
         var radius = underwater ? UnderwaterAreaRadius : LocalAreaRadius;
         try
         {
@@ -218,7 +221,7 @@ public sealed class NavService
         Target = pos;
         _legStartedAt = DateTime.UtcNow;
         Status = underwater ? $"前往「{TargetQuestName}」附近最近可达处（水下目标）…" : $"前往「{TargetQuestName}」…";
-        Plugin.Log.Information($"[QuestNav] Start local -> {TargetQuestName} at {pos} (territory {territory}, underwater={underwater}, radius={radius})");
+        Plugin.Log.Information($"[QuestNav] Start local -> {TargetQuestName} at {pos} (territory {territory}, underwater={underwater}, radius={radius}, forced={forceUnderwater}, probe={probe})");
         return true;
     }
 
@@ -277,6 +280,7 @@ public sealed class NavService
         _crossArrivesAtTarget = false;
         _crossTargetPos = null;
         _localUnderwater = false;
+        _underwaterRetryDone = false;
         _playerMissingSince = default;
         Plugin.Log.Information($"[QuestNav] Stop: {reason}");
         if (notify && !string.IsNullOrEmpty(reason))
@@ -356,10 +360,11 @@ public sealed class NavService
                 // 改用本地寻路重试，届时会识别水下目标并放大半径。
                 if (_crossTargetPos is { } cp
                     && (uint)Plugin.ClientState.TerritoryType == _legTerritory
-                    && Underwater.IsUnderwater(cp))
+                    && LooksUnderwater(cp))
                 {
                     Plugin.Log.Information($"[QuestNav] cross leg failed after landing, retrying local underwater leg -> {cp}");
-                    StartLocalLeg(cp);
+                    _underwaterRetryDone = true;
+                    StartLocalLeg(cp, forceUnderwater: true);
                     return;
                 }
                 // 这条跨图路线走不通，试下一个候选区域
@@ -367,6 +372,15 @@ public sealed class NavService
             }
             else
             {
+                // 普通 4m 寻路失败：如果目标明显在水下（低于玩家/在水里），用 200m 半径重试一次，
+                // 让 MTR 在目标附近找一块可达陆地。
+                if (!_underwaterRetryDone && Target is { } tp && LooksUnderwater(tp))
+                {
+                    Plugin.Log.Information($"[QuestNav] local route failed, retrying with underwater radius {UnderwaterAreaRadius} -> {tp}");
+                    _underwaterRetryDone = true;
+                    StartLocalLeg(tp, forceUnderwater: true);
+                    return;
+                }
                 StopInternal("寻路失败（可能无法到达）");
             }
             return;
@@ -388,11 +402,12 @@ public sealed class NavService
                     // 目标在水下时，MTR 可能只走到目标正上方/附近的地面就判完成：
                     // 若高度差很大，改走本地寻路（识别水下后放大半径，送到最近可达陆地）。
                     if (_crossTargetPos is { } cp
-                        && Underwater.IsUnderwater(cp)
+                        && LooksUnderwater(cp)
                         && MathF.Abs(player.Position.Y - cp.Y) > 8f)
                     {
                         Plugin.Log.Information($"[QuestNav] cross leg ended above underwater target, switching to local underwater leg -> {cp}");
-                        StartLocalLeg(cp);
+                        _underwaterRetryDone = true;
+                        StartLocalLeg(cp, forceUnderwater: true);
                         return;
                     }
                     StopInternal($"已到达「{TargetQuestName}」附近");
@@ -422,6 +437,19 @@ public sealed class NavService
         }
 
         UpdateRunningStatus();
+    }
+
+    /// <summary>
+    /// 是否按“水下目标”处理：优先用水面射线检测；检测不到时（如某些水域材质未命中），
+    /// 若目标明显低于玩家所在高度或玩家正在游泳/潜水，也视为水下目标。
+    /// </summary>
+    private static bool LooksUnderwater(Vector3 target)
+    {
+        if (Underwater.IsUnderwater(target)) return true;
+        var player = Plugin.ObjectTable.LocalPlayer;
+        if (player == null) return false;
+        if (target.Y < player.Position.Y - 8f) return true;
+        return Plugin.Condition[ConditionFlag.Swimming] || Plugin.Condition[ConditionFlag.Diving];
     }
 
     /// <summary>本地路线结束时的提示：水下目标只送到最近可达陆地，明确告知还需自己游过去并下潜。</summary>
