@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.10.0",
+    "AssemblyVersion": "0.2.11.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.10/QuestNav-v0.2.10.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.10/QuestNav-v0.2.10.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.11/QuestNav-v0.2.11.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.11/QuestNav-v0.2.11.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.10：修复 HUD 标记目标提前 return 导致未反查对象 DataId 的问题（0.2.9 中 baseId 始终为 0、仍走 PathToArea）；现在交互物目标可正确取得 DataId 并优先调用 MappingTheRealm.PathToInteractable。",
-    "LastUpdate": 1798791761
+    "Changelog": "v0.2.11：稳定性与正确性大修。任务步骤推进时自动重新规划（不再走到上一步的旧目标），任务结束/放弃自动取消；手动移动检测要求游戏窗口在前台；水下判定改为必须有水面证据，避免把崖下/地下室误判成水下；总超时按整段计算；跨图段也做高度匹配；候选与任务元数据不再缓存失败结果；UI 每帧不再做 IPC 与全表扫描。",
+    "LastUpdate": 1798794056
   }
 ]
