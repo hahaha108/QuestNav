@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.1.0",
+    "AssemblyVersion": "0.2.2.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.1/QuestNav-v0.2.1.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.1/QuestNav-v0.2.1.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.2/QuestNav-v0.2.2.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.2/QuestNav-v0.2.2.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.1：修复跨地图找 NPC 目标猜错区域的问题——改用游戏任务表 Quest.TodoParams 当前步骤的目标位置作为跨图目标（如「在他的庭院中」找莱楠会正确前往雷克兰德光之大门，不再误判为水晶都室内区域）；本地无 HUD 标记时也会用 TodoParams 兜底。",
-    "LastUpdate": 1798769053
+    "Changelog": "v0.2.2：接取新任务后，自动把任务下拉框选中项切换到刚刚接取的新任务（首次启动不覆盖上次选择）。包含 v0.2.1 的跨地图目标修复：改用 Quest.TodoParams 当前步骤位置，跨图找 NPC 不再猜错区域。",
+    "LastUpdate": 1798769691
   }
 ]

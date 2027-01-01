@@ -37,6 +37,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private int _frame;
     private DateTime _lastRefresh = DateTime.MinValue;
+    private HashSet<uint>? _knownQuestRowIds;
 
     /// <summary>当前插件实例（供服务读取配置）。</summary>
     internal static Plugin Instance { get; private set; } = null!;
@@ -106,9 +107,25 @@ public sealed class Plugin : IDalamudPlugin
 
         Quests = list;
 
-        // restore selection
-        QuestEntry? sel = null;
-        if (Config.SelectedQuestRowId != 0)
+        // 检测刚刚接取的新任务：与上一次刷新相比新增的任务 ID。
+        // 首次刷新只建立基线，不自动切换，避免启动时覆盖上次选择。
+        QuestEntry? newlyAccepted = null;
+        if (_knownQuestRowIds != null)
+        {
+            foreach (var q in list)
+            {
+                if (!_knownQuestRowIds.Contains(q.RowId))
+                {
+                    newlyAccepted = q;
+                    break;
+                }
+            }
+        }
+        _knownQuestRowIds = list.Select(x => x.RowId).ToHashSet();
+
+        // restore selection；若有新接取的任务，自动选中它
+        QuestEntry? sel = newlyAccepted;
+        if (sel == null && Config.SelectedQuestRowId != 0)
             sel = list.FirstOrDefault(x => x.RowId == Config.SelectedQuestRowId);
         sel ??= list.FirstOrDefault(x => x.IsMsq) ?? list.FirstOrDefault();
         SelectedQuest = sel;
@@ -116,6 +133,8 @@ public sealed class Plugin : IDalamudPlugin
         {
             Config.SelectedQuestRowId = sel.RowId;
             Config.Save();
+            if (newlyAccepted != null)
+                Log.Information($"[QuestNav] auto-selected newly accepted quest: {newlyAccepted.Name} ({newlyAccepted.RowId})");
         }
     }
 
