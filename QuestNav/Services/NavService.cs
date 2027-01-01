@@ -27,6 +27,7 @@ public sealed class NavService
     private readonly ICallGateSubscriber<int> _apiVersion;
     private readonly ICallGateSubscriber<bool> _isReady;
     private readonly ICallGateSubscriber<uint, Vector3, float, bool, MtrMoveOptions, Task> _pathToArea;
+    private readonly ICallGateSubscriber<uint, Vector3, uint, float, MtrMoveOptions, Task> _pathToInteractable;
     private readonly ICallGateSubscriber<uint, MtrMoveOptions, Task> _pathToTerritory;
     private readonly ICallGateSubscriber<object> _stop;
     private readonly ICallGateSubscriber<string> _getStatus;
@@ -45,8 +46,11 @@ public sealed class NavService
     private Vector3? _crossTargetPos;
     private bool _localUnderwater;
     private bool _localIncludeHeight;
+    private bool _localUsedInteractable;
+    private bool _interactableTried;
     private bool _underwaterRetryDone;
     private bool _noHeightRetryDone;
+    private bool _movementStarted;
     private uint _legTerritory;
     private DateTime _legStartedAt;
     private DateTime _playerMissingSince;
@@ -55,12 +59,15 @@ public sealed class NavService
     private const float LocalAreaRadius = 4f;
     /// <summary>水下目标：MTR 无法寻路到水下，放大到 200m 让它在目标附近找一块可达陆地（通常是岸边）。</summary>
     private const float UnderwaterAreaRadius = 200f;
+    /// <summary>MTR 开始后一直停留在规划阶段（没有开始移动）超过该秒数则判定为目标不可达。</summary>
+    private const double PlanningTimeoutSeconds = 15;
 
     public NavService()
     {
         _apiVersion = Plugin.PluginInterface.GetIpcSubscriber<int>("MappingTheRealm.ApiVersion");
         _isReady = Plugin.PluginInterface.GetIpcSubscriber<bool>("MappingTheRealm.IsReady");
         _pathToArea = Plugin.PluginInterface.GetIpcSubscriber<uint, Vector3, float, bool, MtrMoveOptions, Task>("MappingTheRealm.PathToArea");
+        _pathToInteractable = Plugin.PluginInterface.GetIpcSubscriber<uint, Vector3, uint, float, MtrMoveOptions, Task>("MappingTheRealm.PathToInteractable");
         _pathToTerritory = Plugin.PluginInterface.GetIpcSubscriber<uint, MtrMoveOptions, Task>("MappingTheRealm.PathToTerritory");
         _stop = Plugin.PluginInterface.GetIpcSubscriber<object>("MappingTheRealm.Stop");
         _getStatus = Plugin.PluginInterface.GetIpcSubscriber<string>("MappingTheRealm.GetNavigationStatus");
@@ -190,6 +197,7 @@ public sealed class NavService
 
         State = NavState.Travelling;
         StartedAt = DateTime.UtcNow;
+        _interactableTried = false;
         _underwaterRetryDone = false;
         _noHeightRetryDone = false;
 
@@ -197,7 +205,7 @@ public sealed class NavService
         return StartNextCandidateLeg();
     }
 
-    private bool StartLocalLeg(Vector3 pos, bool forceUnderwater = false, bool? includeHeight = null)
+    private bool StartLocalLeg(Vector3 pos, bool forceUnderwater = false, bool? includeHeight = null, bool? useInteractable = null)
     {
         var territory = (uint)Plugin.ClientState.TerritoryType;
         var probe = "";
@@ -206,13 +214,26 @@ public sealed class NavService
         // 普通目标优先要求 3D 高度匹配（includeHeight=true），避免多层地形里走到目标正上方/正下方的错误楼层；
         // 失败后再回退到旧的 includeHeight=false 逻辑。水下目标 MTR 到不了水下，保持忽略高度 + 放大半径。
         var useHeight = !underwater && (includeHeight ?? true);
+        // 交互物目标（有 DataId 时）优先走 PathToInteractable（与 Questionable 一致），
+        // 让 MTR 使用实际 NPC/物体位置、交互距离和交互接近点；失败再回退 PathToArea。
+        var objId = _quest?.TargetObjectId ?? 0u;
+        var wantInteractable = useInteractable
+            ?? (!underwater && !_interactableTried && objId != 0 && _pathToInteractable.HasFunction);
         try
         {
-            _task = _pathToArea.InvokeFunc(territory, pos, radius, useHeight, BuildOptions());
+            if (wantInteractable)
+            {
+                _task = _pathToInteractable.InvokeFunc(territory, pos, objId, 0f, BuildOptions());
+                _interactableTried = true;
+            }
+            else
+            {
+                _task = _pathToArea.InvokeFunc(territory, pos, radius, useHeight, BuildOptions());
+            }
         }
         catch (Exception e)
         {
-            Plugin.Log.Error(e, "[QuestNav] MappingTheRealm PathToArea failed");
+            Plugin.Log.Error(e, "[QuestNav] MappingTheRealm route request failed");
             StopInternal("启动寻路失败：" + e.Message);
             return false;
         }
@@ -222,11 +243,15 @@ public sealed class NavService
         _crossTargetPos = null;
         _localUnderwater = underwater;
         _localIncludeHeight = useHeight;
+        _localUsedInteractable = wantInteractable;
+        _movementStarted = false;
         _legTerritory = territory;
         Target = pos;
         _legStartedAt = DateTime.UtcNow;
-        Status = underwater ? $"前往「{TargetQuestName}」附近最近可达处（水下目标）…" : $"前往「{TargetQuestName}」…";
-        Plugin.Log.Information($"[QuestNav] Start local -> {TargetQuestName} at {pos} (territory {territory}, underwater={underwater}, radius={radius}, includeHeight={useHeight}, forced={forceUnderwater}, probe={probe})");
+        Status = wantInteractable
+            ? $"前往「{TargetQuestName}」（交互目标）…"
+            : underwater ? $"前往「{TargetQuestName}」附近最近可达处（水下目标）…" : $"前往「{TargetQuestName}」…";
+        Plugin.Log.Information($"[QuestNav] Start local -> {TargetQuestName} at {pos} (territory {territory}, underwater={underwater}, radius={radius}, includeHeight={useHeight}, interactable={wantInteractable}, baseId={objId}, forced={forceUnderwater}, probe={probe})");
         return true;
     }
 
@@ -253,6 +278,8 @@ public sealed class NavService
             _crossArrivesAtTarget = pos.HasValue;
             _crossTargetPos = pos;
             _localUnderwater = false;
+            _localUsedInteractable = false;
+            _movementStarted = false;
             _legTerritory = territory;
             _legStartedAt = DateTime.UtcNow;
             Target = null;
@@ -286,8 +313,11 @@ public sealed class NavService
         _crossTargetPos = null;
         _localUnderwater = false;
         _localIncludeHeight = false;
+        _localUsedInteractable = false;
+        _interactableTried = false;
         _underwaterRetryDone = false;
         _noHeightRetryDone = false;
+        _movementStarted = false;
         _playerMissingSince = default;
         Plugin.Log.Information($"[QuestNav] Stop: {reason}");
         if (notify && !string.IsNullOrEmpty(reason))
@@ -380,6 +410,13 @@ public sealed class NavService
             }
             else
             {
+                // PathToInteractable 失败：回退到 PathToArea 再试一次。
+                if (_localUsedInteractable && Target is { } tpi)
+                {
+                    Plugin.Log.Information($"[QuestNav] PathToInteractable failed, falling back to PathToArea -> {tpi}");
+                    StartLocalLeg(tpi, includeHeight: true, useInteractable: false);
+                    return;
+                }
                 // 普通 4m 寻路失败：如果目标明显在水下（低于玩家/在水里），用 200m 半径重试一次，
                 // 让 MTR 在目标附近找一块可达陆地。
                 if (!_underwaterRetryDone && Target is { } tp && LooksUnderwater(tp))
@@ -449,14 +486,34 @@ public sealed class NavService
             return;
         }
 
-        // 进行中：超时保护 + 刷新状态文案
-        if ((DateTime.UtcNow - _legStartedAt).TotalSeconds > 300)
+        // 进行中：刷新状态 + 规划超时保护
+        UpdateRunningStatus();
+        var elapsed = (DateTime.UtcNow - _legStartedAt).TotalSeconds;
+        if (!_movementStarted && elapsed > PlanningTimeoutSeconds)
+        {
+            var raw = ReadRawStatus();
+            Plugin.Log.Warning($"[QuestNav] planning timeout after {elapsed:F1}s (crossLeg={_crossLeg}, status='{raw}')");
+            if (_crossLeg)
+            {
+                StartNextCandidateLeg();
+                return;
+            }
+            StopInternal($"寻路规划超时（{PlanningTimeoutSeconds:F0} 秒内未规划出路线，目标可能无法到达）");
+            return;
+        }
+        if (elapsed > 300)
         {
             StopInternal("寻路超时，已取消");
             return;
         }
+    }
 
-        UpdateRunningStatus();
+    /// <summary>MTR 仍处于规划/等待阶段（尚未开始任何移动）。</summary>
+    private static bool IsPlanningStatus(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        var s = raw.Trim().ToLowerInvariant();
+        return s is "planning" or "pathfinding" or "waitingformesh" or "searching" or "idle" or "none" or "queued";
     }
 
     /// <summary>
@@ -498,6 +555,7 @@ public sealed class NavService
         string raw;
         try { raw = _getStatus.InvokeFunc() ?? ""; }
         catch { raw = ""; }
+        if (!IsPlanningStatus(raw)) _movementStarted = true;
         var s = TranslateStatus(raw);
         Status = _crossLeg ? $"跨区域前往「{TargetQuestName}」：{s}" : $"前往「{TargetQuestName}」：{s}";
     }

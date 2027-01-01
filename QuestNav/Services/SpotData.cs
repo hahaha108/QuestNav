@@ -159,6 +159,28 @@ public static class SpotData
         return FallbackSpots.TryGetValue($"{gameId}:{sequence}", out var arr) ? arr : Array.Empty<Spot>();
     }
 
+    /// <summary>按位置匹配兜底点位，找回该交互物的 DataId（HUD 标记本身只有任务 ID，没有对象 ID）。</summary>
+    public static bool TryFindDataId(ushort gameId, byte sequence, ushort territory, Vector3 pos, out uint dataId)
+    {
+        dataId = 0;
+        var arr = GetFallback(gameId, sequence);
+        if (arr.Length == 0) return false;
+        var found = false;
+        float best = 2.5f * 2.5f;
+        foreach (var s in arr)
+        {
+            if (s.Territory != territory || s.DataId == 0) continue;
+            var d = Vector3.DistanceSquared(s.Position, pos);
+            if (d <= best)
+            {
+                best = d;
+                dataId = s.DataId;
+                found = true;
+            }
+        }
+        return found;
+    }
+
     /// <summary>在当前地图的兜底点位中选离玩家最近的一个。</summary>
     public static bool TryPickFallback(ushort gameId, byte sequence, ushort territory, Vector3 from, out Spot spot)
     {

@@ -17,6 +17,7 @@ public sealed class QuestEntry
     public string TargetSource = "";
     public uint TargetIcon;
     public float TargetRadius;
+    public uint TargetObjectId; // 交互物/对象 DataId（EObj/ENpc baseId），无则为 0
 }
 
 public static unsafe class QuestService
@@ -156,6 +157,7 @@ public static unsafe class QuestService
         q.TargetSource = "";
         q.TargetIcon = 0;
         q.TargetRadius = 0;
+        q.TargetObjectId = 0;
 
         var curTerr = (ushort)Plugin.ClientState.TerritoryType;
 
@@ -185,6 +187,7 @@ public static unsafe class QuestService
                 var source = "marker(quest)";
                 var icon = m.IconId;
                 var radius = m.Radius;
+                var objId = 0u;
                 if (m.Radius >= AreaMarkerRadius)
                 {
                     if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, m.Position, m.Radius, me, out var spot))
@@ -192,6 +195,7 @@ public static unsafe class QuestService
                         pos = spot.Position;
                         source = "spot(circle)";
                         icon = spot.DataId;
+                        objId = spot.DataId;
                         radius = 0;
                     }
                     else source = "marker(area)";
@@ -205,6 +209,7 @@ public static unsafe class QuestService
                     q.TargetSource = source;
                     q.TargetIcon = icon;
                     q.TargetRadius = radius;
+                    q.TargetObjectId = objId;
                     foundMarker = true;
                 }
             }
@@ -226,6 +231,7 @@ public static unsafe class QuestService
             var bestSrc = "";
             var bestIcon = 0u;
             var bestRadius = 0f;
+            var bestObjId = 0u;
             foreach (var t in GetTodoTargets(q))
             {
                 if (t.Territory != territory) continue;
@@ -233,6 +239,7 @@ public static unsafe class QuestService
                 var src = "todo(local)";
                 var icon = 0u;
                 var radius = 0f;
+                var objId = 0u;
                 if (t.Type == 51 || t.Radius >= AreaMarkerRadius)
                 {
                     src = "todo(area)";
@@ -241,6 +248,7 @@ public static unsafe class QuestService
                         pos = spot.Position;
                         src = "spot(circle)";
                         icon = spot.DataId;
+                        objId = spot.DataId;
                     }
                     else radius = t.Radius;
                 }
@@ -252,6 +260,7 @@ public static unsafe class QuestService
                     bestSrc = src;
                     bestIcon = icon;
                     bestRadius = radius;
+                    bestObjId = objId;
                     foundTodo = true;
                 }
             }
@@ -261,6 +270,7 @@ public static unsafe class QuestService
                 q.TargetSource = bestSrc;
                 q.TargetIcon = bestIcon;
                 q.TargetRadius = bestRadius;
+                q.TargetObjectId = bestObjId;
                 return;
             }
         }
@@ -277,6 +287,7 @@ public static unsafe class QuestService
             q.TargetSource = "spot(local)";
             q.TargetIcon = localSpot.DataId;
             q.TargetRadius = 0;
+            q.TargetObjectId = localSpot.DataId;
             return;
         }
 
@@ -318,7 +329,14 @@ public static unsafe class QuestService
             q.TargetSource = "spot(fallback)";
             q.TargetIcon = fallbackSpot.DataId;
             q.TargetRadius = 0;
+            q.TargetObjectId = fallbackSpot.DataId;
         }
+
+        // 若目标来自 HUD 标记（没有对象 ID），用兜底点位表按位置反查该交互物的 DataId，
+        // 供后续调用 MappingTheRealm.PathToInteractable 使用。
+        if (q.TargetObjectId == 0 && q.Target.HasValue
+            && SpotData.TryFindDataId(q.GameId, q.Sequence, territory, q.Target.Value, out var foundId))
+            q.TargetObjectId = foundId;
     }
 
     // ---------- 跨图候选区域 ----------
@@ -509,7 +527,7 @@ public static unsafe class QuestService
                 ResolveTarget(q);
                 var cand = GetCandidateTerritories(q);
                 var candText = cand.Count == 0 ? "[]" : "[" + string.Join(", ", cand.Select(c => c.Territory + (c.Pos.HasValue ? $"@({c.Pos.Value.X:F0},{c.Pos.Value.Z:F0})" : ""))) + "]";
-                sb.AppendLine($"Quest {q.Name} rowId={q.RowId}(0x{q.RowId:X}) gameId={q.GameId} msq={q.IsMsq} seq={q.Sequence} -> {(q.Target.HasValue ? $"{q.TargetSource} ({q.Target.Value.X:F1},{q.Target.Value.Y:F1},{q.Target.Value.Z:F1}) r={q.TargetRadius:F0} icon={q.TargetIcon}" : "NO TARGET")} cand={candText}");
+                sb.AppendLine($"Quest {q.Name} rowId={q.RowId}(0x{q.RowId:X}) gameId={q.GameId} msq={q.IsMsq} seq={q.Sequence} -> {(q.Target.HasValue ? $"{q.TargetSource} ({q.Target.Value.X:F1},{q.Target.Value.Y:F1},{q.Target.Value.Z:F1}) r={q.TargetRadius:F0} icon={q.TargetIcon} objId={q.TargetObjectId}" : "NO TARGET")} cand={candText}");
             }
         }
         catch (Exception e)
