@@ -190,8 +190,9 @@ dotnet build -c Release
 ### 点位表 `spots.json`
 
 - 只收录游戏里目标为**区域圈**的任务步骤：由 `scripts/area-keys.json` 指定（`Quest.TodoParams → ToDoLocation` 指向的 `Level` 行 `Type == 51` 且半径 ≥ 20，对应 `QuestWork.Sequence`）。
-- 对每个区域型步骤，从 Questionable 的 `QuestPaths` 同序列步骤中取出落在区域圈内（按 Territory/Map 匹配）的坐标；排除接取/交付/副本等非位置步骤；多候选点全部保留。
-- 生成结果约 2521 个任务步骤 / 4350 个候选点，作为嵌入资源随 DLL 发布；运行时不依赖 Questionable。
+- 对每个区域型步骤，从 Questionable 的 `QuestPaths` 同序列步骤中取出落在区域圈内（按 Territory/Map 匹配）的坐标；排除接取/装备等与位置无关的步骤；多候选点全部保留。
+- 例外：若一个区域型序列按上述规则过滤后一个点都不剩（例如整个序列只有 `CompleteQuest` 或 `SinglePlayerDuty` 一步），则该序列内这类带真实坐标的完成点/副本入口也会保留，避免整个 `QuestId:Sequence` 从表中消失。
+- 生成结果约 2602 个任务步骤 / 4431 个候选点，作为嵌入资源随 DLL 发布；运行时不依赖 Questionable。
 - 重新生成：`node scripts/build_spots.js <Questionable QuestPaths 目录> scripts/area-keys.json QuestNav/spots.json`
   （`scripts/area-keys.json` 由本地 Lumina 探针从游戏表导出，属于离线数据准备。）
 

@@ -21,6 +21,11 @@ const SKIP_TYPES = new Set([
   'UpdateGearset', 'CreateGearset', 'SwitchClass', 'CleanUpOtherQuests',
 ]);
 
+// 例外：CompleteQuest / SinglePlayerDuty 往往带有真实的完成点/入口坐标。
+// 区域型序列若按 SKIP_TYPES 过滤后一个点都不剩（例如整个序列只有 CompleteQuest 一步），
+// 就放宽一次把这类步骤也算进来，避免整个 Sequence 从 spots 表里消失。
+const FALLBACK_TYPES = new Set(['CompleteQuest', 'SinglePlayerDuty']);
+
 function walk(d, out = []) {
   for (const e of fs.readdirSync(d, { withFileTypes: true })) {
     const p = path.join(d, e.name);
@@ -45,7 +50,7 @@ for (const f of walk(root)) {
 }
 
 const out = {};
-let matchedKeys = 0, entries = 0, spots = 0, noFile = 0, noSeq = 0, noSpot = 0;
+let matchedKeys = 0, entries = 0, spots = 0, noFile = 0, noSeq = 0, noSpot = 0, fallbackKeys = 0;
 for (const key of Object.keys(areas)) {
   const [qidS, seqS] = key.split(':');
   const qid = +qidS, seq = +seqS;
@@ -59,32 +64,44 @@ for (const key of Object.keys(areas)) {
   matchedKeys++;
 
   const circles = areas[key];
-  const list = [];
-  const seen = new Map();
-  for (const st of s.Steps) {
-    if (st.Disabled) continue;
-    if (st.InteractionType && SKIP_TYPES.has(st.InteractionType)) continue;
-    if (!Array.isArray(st.Position) || st.Position.length !== 3) continue;
-    if (!st.Position.every(Number.isFinite)) continue;
-    const terr = st.TerritoryId || s.TerritoryId || 0;
-    if (!terr || terr === 1 || terr > 65535) continue;
-    const stepMap = territoryMap[terr];
-    const hits = circles.some(c => {
-      const [cTerr, cMap, cx, , cz, cr] = c;
-      if (cTerr !== terr && !(stepMap && cMap === stepMap)) return false;
-      return Math.hypot(st.Position[0] - cx, st.Position[2] - cz) <= cr + 5;
-    });
-    if (!hits) continue;
-    const spot = [terr, r2(st.Position[0]), r2(st.Position[1]), r2(st.Position[2]), st.DataId || 0];
-    const dedupe = `${terr}:${spot[1]}:${spot[2]}:${spot[3]}`;
-    if (seen.has(dedupe)) {
-      // 同一位置多个步骤（如 Instruction+Interact）：保留带 DataId 的
-      const idx = seen.get(dedupe);
-      if (!list[idx][4] && spot[4]) list[idx] = spot;
-      continue;
+  const collect = allowFallback => {
+    const list = [];
+    const seen = new Map();
+    for (const st of s.Steps) {
+      if (st.Disabled) continue;
+      const it = st.InteractionType;
+      if (it && SKIP_TYPES.has(it)) {
+        if (!allowFallback || !FALLBACK_TYPES.has(it)) continue;
+      }
+      if (!Array.isArray(st.Position) || st.Position.length !== 3) continue;
+      if (!st.Position.every(Number.isFinite)) continue;
+      const terr = st.TerritoryId || s.TerritoryId || 0;
+      if (!terr || terr === 1 || terr > 65535) continue;
+      const stepMap = territoryMap[terr];
+      const hits = circles.some(c => {
+        const [cTerr, cMap, cx, , cz, cr] = c;
+        if (cTerr !== terr && !(stepMap && cMap === stepMap)) return false;
+        return Math.hypot(st.Position[0] - cx, st.Position[2] - cz) <= cr + 5;
+      });
+      if (!hits) continue;
+      const spot = [terr, r2(st.Position[0]), r2(st.Position[1]), r2(st.Position[2]), st.DataId || 0];
+      const dedupe = `${terr}:${spot[1]}:${spot[2]}:${spot[3]}`;
+      if (seen.has(dedupe)) {
+        // 同一位置多个步骤（如 Instruction+Interact）：保留带 DataId 的
+        const idx = seen.get(dedupe);
+        if (!list[idx][4] && spot[4]) list[idx] = spot;
+        continue;
+      }
+      seen.set(dedupe, list.length);
+      list.push(spot);
     }
-    seen.set(dedupe, list.length);
-    list.push(spot);
+    return list;
+  };
+
+  let list = collect(false);
+  if (list.length === 0) {
+    list = collect(true);
+    if (list.length > 0) fallbackKeys++;
   }
   if (list.length === 0) { noSpot++; continue; }
   out[key] = list;
@@ -101,4 +118,4 @@ for (const k of Object.keys(out).sort((a, b) => {
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, JSON.stringify(sorted));
 console.log(`area keys=${Object.keys(areas).length} matched=${matchedKeys} entries=${entries} spots=${spots} ` +
-  `noFile=${noFile} noSeq=${noSeq} noSpot=${noSpot} size=${(fs.statSync(outFile).size / 1024).toFixed(0)} KB`);
+  `fallbackKeys=${fallbackKeys} noFile=${noFile} noSeq=${noSeq} noSpot=${noSpot} size=${(fs.statSync(outFile).size / 1024).toFixed(0)} KB`);
