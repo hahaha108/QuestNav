@@ -16,20 +16,26 @@ public static class SpotData
 {
     private static Dictionary<string, Spot[]>? _spots;
     private static int _total;
+    private static Dictionary<string, Spot[]>? _fallbackSpots;
+    private static int _fallbackTotal;
 
     public readonly record struct Spot(ushort Territory, Vector3 Position, uint DataId);
 
-    private static Dictionary<string, Spot[]> Load()
+    private static Dictionary<string, Spot[]> Load() => LoadResource("spots.json", out _total, "spots");
+
+    private static Dictionary<string, Spot[]> LoadFallback() => LoadResource("fallback_spots.json", out _fallbackTotal, "fallback spots");
+
+    private static Dictionary<string, Spot[]> LoadResource(string fileName, out int total, string label)
     {
         var dict = new Dictionary<string, Spot[]>(StringComparer.OrdinalIgnoreCase);
-        var total = 0;
+        total = 0;
         try
         {
             var asm = Assembly.GetExecutingAssembly();
-            var resName = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith("spots.json", StringComparison.OrdinalIgnoreCase));
+            var resName = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith(fileName, StringComparison.OrdinalIgnoreCase));
             if (resName == null)
             {
-                Plugin.Log.Warning("[QuestNav] spots.json resource missing");
+                Plugin.Log.Warning($"[QuestNav] {fileName} resource missing");
                 return dict;
             }
             using var stream = asm.GetManifestResourceStream(resName);
@@ -85,8 +91,7 @@ public static class SpotData
         {
             Plugin.Log.Warning($"[QuestNav] SpotData load failed: {e.Message}");
         }
-        _total = total;
-        Plugin.Log.Information($"[QuestNav] spots loaded: {total} points / {dict.Count} quest-steps");
+        Plugin.Log.Information($"[QuestNav] {label} loaded: {total} points / {dict.Count} quest-steps");
         return dict;
     }
 
@@ -105,6 +110,8 @@ public static class SpotData
     }
 
     private static Dictionary<string, Spot[]> Spots => _spots ??= Load();
+
+    private static Dictionary<string, Spot[]> FallbackSpots => _fallbackSpots ??= LoadFallback();
 
     public static int Count => Spots.Count == 0 ? 0 : _total;
 
@@ -139,6 +146,36 @@ public static class SpotData
             if (dp < best)
             {
                 best = dp;
+                spot = s;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    /// <summary>某个任务步骤的兜底点位（来自 Questionable 全部步骤，仅在游戏数据没给出目标时使用）。</summary>
+    public static Spot[] GetFallback(ushort gameId, byte sequence)
+    {
+        return FallbackSpots.TryGetValue($"{gameId}:{sequence}", out var arr) ? arr : Array.Empty<Spot>();
+    }
+
+    /// <summary>在当前地图的兜底点位中选离玩家最近的一个。</summary>
+    public static bool TryPickFallback(ushort gameId, byte sequence, ushort territory, Vector3 from, out Spot spot)
+    {
+        spot = default;
+        var arr = GetFallback(gameId, sequence);
+        if (arr.Length == 0) return false;
+        var found = false;
+        float best = float.MaxValue;
+        foreach (var s in arr)
+        {
+            if (s.Territory != territory) continue;
+            var dx = s.Position.X - from.X;
+            var dz = s.Position.Z - from.Z;
+            var d = dx * dx + dz * dz;
+            if (d < best)
+            {
+                best = d;
                 spot = s;
                 found = true;
             }

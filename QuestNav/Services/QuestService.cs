@@ -309,6 +309,16 @@ public static unsafe class QuestService
                 Plugin.Log.Warning($"[QuestNav] name marker scan failed: {e.Message}");
             }
         }
+
+        // 3) 最后兜底：游戏数据没给出目标（HUD 标记/TodoParams/区域型 spots 都没有）时，
+        //    用 Questionable 中当前 Sequence 的步骤点位（例如只有场景交互物、TodoParams 为空的步骤）。
+        if (q.Target == null && SpotData.TryPickFallback(q.GameId, q.Sequence, territory, me, out var fallbackSpot))
+        {
+            q.Target = fallbackSpot.Position;
+            q.TargetSource = "spot(fallback)";
+            q.TargetIcon = fallbackSpot.DataId;
+            q.TargetRadius = 0;
+        }
     }
 
     // ---------- 跨图候选区域 ----------
@@ -375,6 +385,14 @@ public static unsafe class QuestService
         try
         {
             foreach (var s in SpotData.Get(q.GameId, q.Sequence))
+                Add(s.Territory, s.Position);
+        }
+        catch { }
+
+        // 0.6) Questionable 全部步骤兜底点位（TodoParams/区域型 spots 没有目标时，例如普通交互物步骤）
+        try
+        {
+            foreach (var s in SpotData.GetFallback(q.GameId, q.Sequence))
                 Add(s.Territory, s.Position);
         }
         catch { }

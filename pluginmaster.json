@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.6.0",
+    "AssemblyVersion": "0.2.7.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.6/QuestNav-v0.2.6.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.6/QuestNav-v0.2.6.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.7/QuestNav-v0.2.7.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.7/QuestNav-v0.2.7.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.6：修复 v0.2.5 水下目标识别未生效的问题（水面射线未命中时，改为在普通 4m 寻路失败后，若目标明显低于玩家或玩家在水中，自动用 200m 半径重试一次，让 MTR 选一块目标附近的可达陆地）；日志会输出水下探测细节。",
-    "LastUpdate": 1798785977
+    "Changelog": "v0.2.7：新增 Questionable 全部步骤兜底点位表 fallback_spots.json（15963 个任务步骤 / 19670 个点位）。当 HUD 标记、游戏 TodoParams、区域型 spots 都没有给出目标时，最后使用当前 Sequence 的 Questionable 点位作为兜底，修复「他们的都城」seq4 这类只有场景交互物、游戏表无目标位置导致寻路失败的问题。",
+    "LastUpdate": 1798788662
   }
 ]
