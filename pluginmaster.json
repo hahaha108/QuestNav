@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.9.0",
+    "AssemblyVersion": "0.2.10.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.9/QuestNav-v0.2.9.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.9/QuestNav-v0.2.9.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.10/QuestNav-v0.2.10.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.10/QuestNav-v0.2.10.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.9：交互物目标在能拿到对象 DataId 时优先调用 MappingTheRealm.PathToInteractable（与 Questionable 一致，失败再回退 PathToArea）；新增 MTR 规划阶段 15 秒超时：一直未规划出路线且未开始移动时停止并提示目标可能无法到达，不再“点了半天没反应”。",
-    "LastUpdate": 1798791590
+    "Changelog": "v0.2.10：修复 HUD 标记目标提前 return 导致未反查对象 DataId 的问题（0.2.9 中 baseId 始终为 0、仍走 PathToArea）；现在交互物目标可正确取得 DataId 并优先调用 MappingTheRealm.PathToInteractable。",
+    "LastUpdate": 1798791761
   }
 ]

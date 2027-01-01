@@ -219,7 +219,11 @@ public static unsafe class QuestService
             Plugin.Log.Warning($"[QuestNav] marker scan failed: {e.Message}");
         }
 
-        if (foundMarker) return;
+        if (foundMarker)
+        {
+            ResolveObjectId(q, territory);
+            return;
+        }
 
         // 1.7) 当前地图没有该任务的 HUD 标记时，先用游戏任务表 TodoParams 给当前步骤的目标位置兜底
         //      （包括区域圈与普通 NPC/物体目标；只取当前地图的目标）。
@@ -271,6 +275,7 @@ public static unsafe class QuestService
                 q.TargetIcon = bestIcon;
                 q.TargetRadius = bestRadius;
                 q.TargetObjectId = bestObjId;
+                ResolveObjectId(q, territory);
                 return;
             }
         }
@@ -288,6 +293,7 @@ public static unsafe class QuestService
             q.TargetIcon = localSpot.DataId;
             q.TargetRadius = 0;
             q.TargetObjectId = localSpot.DataId;
+            ResolveObjectId(q, territory);
             return;
         }
 
@@ -332,8 +338,13 @@ public static unsafe class QuestService
             q.TargetObjectId = fallbackSpot.DataId;
         }
 
-        // 若目标来自 HUD 标记（没有对象 ID），用兜底点位表按位置反查该交互物的 DataId，
-        // 供后续调用 MappingTheRealm.PathToInteractable 使用。
+        ResolveObjectId(q, territory);
+    }
+
+    /// <summary>若目标来自 HUD 标记（没有对象 ID），用兜底点位表按位置反查该交互物的 DataId，
+    /// 供后续调用 MappingTheRealm.PathToInteractable 使用。</summary>
+    private static void ResolveObjectId(QuestEntry q, ushort territory)
+    {
         if (q.TargetObjectId == 0 && q.Target.HasValue
             && SpotData.TryFindDataId(q.GameId, q.Sequence, territory, q.Target.Value, out var foundId))
             q.TargetObjectId = foundId;
