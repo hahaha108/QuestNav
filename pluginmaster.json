@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.12.0",
+    "AssemblyVersion": "0.2.13.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.12/QuestNav-v0.2.12.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.12/QuestNav-v0.2.12.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.13/QuestNav-v0.2.13.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.13/QuestNav-v0.2.13.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.12：补全区域型目标的精确点位。修复 spots.json 排除 CompleteQuest / SinglePlayerDuty 步骤导致部分区域型序列（只有完成点/副本入口一步）整体缺失、只能走到区域圈心的问题（如「杜丽雅夫人的请求」）；新增恢复 81 个区域型序列，任务步骤 2521→2602。",
-    "LastUpdate": 1798808054
+    "Changelog": "v0.2.13：修复多目标任务在完成一个目标后、再次出发仍跑向已完成目标的问题。区域型目标改为按“离区域圈中心最近”匹配精确点位（每个活跃标记对应各自目标），不再因为已完成目标的点位离玩家更近而误选。",
+    "LastUpdate": 1798814264
   }
 ]
