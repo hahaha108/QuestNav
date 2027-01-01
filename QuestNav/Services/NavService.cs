@@ -40,8 +40,11 @@ public sealed class NavService
     private QuestEntry? _quest;
     private readonly Queue<(uint Territory, Vector3? Pos)> _candidates = new();
     private bool _crossLeg;
+    private bool _crossArrivesAtTarget;
     private uint _legTerritory;
     private DateTime _legStartedAt;
+    private DateTime _playerMissingSince;
+    private const double PlayerMissingTimeoutSeconds = 20;
 
     public NavService()
     {
@@ -197,6 +200,7 @@ public sealed class NavService
         }
 
         _crossLeg = false;
+        _crossArrivesAtTarget = false;
         Target = pos;
         _legStartedAt = DateTime.UtcNow;
         Status = $"前往「{TargetQuestName}」…";
@@ -224,6 +228,7 @@ public sealed class NavService
             }
 
             _crossLeg = true;
+            _crossArrivesAtTarget = pos.HasValue;
             _legTerritory = territory;
             _legStartedAt = DateTime.UtcNow;
             Target = null;
@@ -252,6 +257,9 @@ public sealed class NavService
         _task = null;
         _quest = null;
         _candidates.Clear();
+        _crossLeg = false;
+        _crossArrivesAtTarget = false;
+        _playerMissingSince = default;
         Plugin.Log.Information($"[QuestNav] Stop: {reason}");
         if (notify && !string.IsNullOrEmpty(reason))
         {
@@ -273,9 +281,22 @@ public sealed class NavService
         var player = Plugin.ObjectTable.LocalPlayer;
         if (player == null || !Plugin.ClientState.IsLoggedIn)
         {
+            var now = DateTime.UtcNow;
+            if (_playerMissingSince == default) _playerMissingSince = now;
+            var missing = (now - _playerMissingSince).TotalSeconds;
+            var zoning = Plugin.Condition[ConditionFlag.BetweenAreas]
+                || Plugin.Condition[ConditionFlag.BetweenAreas51];
+            // 传送/切图读条期间 LocalPlayer 可能短暂为 null 或 IsLoggedIn 为 false：
+            // 只要还在切图/传送状态、正在跨图途中，或刚进入该状态不足 3 秒，就等待而不要取消路线。
+            if (missing < PlayerMissingTimeoutSeconds && (zoning || _crossLeg || IsTransitionStatus(ReadRawStatus()) || missing < 3))
+            {
+                Status = "传送/切换地图中…";
+                return;
+            }
             StopInternal("已中断（未登录）");
             return;
         }
+        _playerMissingSince = default;
 
         if (Plugin.Condition[ConditionFlag.InCombat])
         {
@@ -334,6 +355,11 @@ public sealed class NavService
             if (_crossLeg)
             {
                 Plugin.Log.Information($"[QuestNav] arrived territory {_legTerritory}, territory now {Plugin.ClientState.TerritoryType}");
+                if (_crossArrivesAtTarget)
+                {
+                    StopInternal($"已到达「{TargetQuestName}」附近");
+                    return;
+                }
                 if (_quest != null) QuestService.ResolveTarget(_quest);
                 if (_quest?.Target is { } t)
                 {

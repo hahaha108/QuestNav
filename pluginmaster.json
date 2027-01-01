@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.2.0",
+    "AssemblyVersion": "0.2.3.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.2/QuestNav-v0.2.2.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.2/QuestNav-v0.2.2.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.3/QuestNav-v0.2.3.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.3/QuestNav-v0.2.3.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.2：接取新任务后，自动把任务下拉框选中项切换到刚刚接取的新任务（首次启动不覆盖上次选择）。包含 v0.2.1 的跨地图目标修复：改用 Quest.TodoParams 当前步骤位置，跨图找 NPC 不再猜错区域。",
-    "LastUpdate": 1798769691
+    "Changelog": "v0.2.3：修复跨地图传送/切图读条时 LocalPlayer 短暂为 null 或 IsLoggedIn 短暂为 false 被误判为未登录导致导航中断的问题；等待最多 20 秒并保留路线，切图后自动继续；跨图带坐标的 PathToArea 完成时直接提示已到达。",
+    "LastUpdate": 1798770496
   }
 ]
