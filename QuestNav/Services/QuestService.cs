@@ -21,6 +21,7 @@ public sealed class QuestEntry
     public uint TargetIcon;
     public float TargetRadius;
     public uint TargetObjectId; // 交互物/对象 DataId（EObj/ENpc baseId），无则为 0
+    public int ActiveMarkers;  // 当前地图上属于该任务的活跃 HUD 标记数量（0 = 标记缺失，走了兜底）
 }
 
 public static unsafe class QuestService
@@ -252,6 +253,7 @@ public static unsafe class QuestService
         q.TargetIcon = 0;
         q.TargetRadius = 0;
         q.TargetObjectId = 0;
+        q.ActiveMarkers = 0;
 
         var curTerr = (ushort)Plugin.ClientState.TerritoryType;
 
@@ -264,10 +266,11 @@ public static unsafe class QuestService
         if (hud == null) return;
 
         // 1) HUD map markers belonging to this quest: MapMarkerData.DataId == QuestWork.QuestId
-        //    同一任务可能有多个并行目标（多个 HUD 标记），对每个标记先换算成实际要去的点：
-        //    - 普通目标（半径 < 20）：标记本身就是精确点（NPC/物体等）；
-        //    - 区域圈（半径 >= 20）：用 spots 表里落在该圈内、离玩家最近的精确点，找不到则用圈心。
-        //    然后在这些实际目标点里选离玩家最近的一个（多目标优先去最近的）。
+        //    同一任务可能有多个并行目标（多个 HUD 标记）。已完成的目标其 HUD 标记会消失，
+        //    所以只从“当前仍然活跃”的标记解析目标，天然排除了已完成目标的点位。
+        //    每个区域圈标记（半径 >= 20）与 spots 表里的精确点做一对一分配（离圈心最近，同层优先），
+        //    避免两个标记抢同一个点位或某些点位永远轮不到；标记没有匹配到点位时才退回圈心。
+        //    最后在这些实际目标点里选离玩家最近的一个（多目标优先去最近的）。
         //    MapId 过滤：先严格匹配当前地图；找不到时再放行 MapId==0 的标记（部分标记不带地图信息）。
         if (ScanMarkers(q, hud, mapId, territory, me, strictMap: true)
             || ScanMarkers(q, hud, mapId, territory, me, strictMap: false))
@@ -389,13 +392,19 @@ public static unsafe class QuestService
         ResolveObjectId(q, territory);
     }
 
-    /// <summary>扫描属于该任务的 HUD 标记并选出最近的实际目标点。strictMap=true 时只接受 MapId 与当前地图一致的标记。</summary>
+    /// <summary>HUD 标记快照（只拷贝解析需要的字段，便于后续做多标记分配）。</summary>
+    private readonly record struct MarkerInfo(Vector3 Pos, float Radius, uint Icon, bool Area);
+
+    /// <summary>
+    /// 扫描当前地图上属于该任务、仍然活跃的 HUD 标记，并选出离玩家最近的实际目标点。
+    /// 只使用活跃标记，所以已完成目标的点位不会进入候选；区域圈标记与精确点位一对一分配。
+    /// strictMap=true 时只接受 MapId 与当前地图一致的标记；否则放行 MapId==0 的标记。
+    /// </summary>
     private static bool ScanMarkers(QuestEntry q, AgentHUD* hud, uint mapId, ushort territory, Vector3 me, bool strictMap)
     {
-        var found = false;
         try
         {
-            float best = float.MaxValue;
+            var markers = new List<MarkerInfo>(4);
             foreach (ref var m in hud->MapMarkers)
             {
                 if (m.DataId != q.GameId && m.ObjectiveId != q.GameId) continue;
@@ -407,16 +416,30 @@ public static unsafe class QuestService
                     }
                     else if (m.MapId != 0 && m.MapId != mapId) continue;
                 }
+                markers.Add(new MarkerInfo(m.Position, m.Radius, m.IconId, m.Radius >= AreaMarkerRadius));
+            }
+            if (markers.Count == 0) return false;
 
-                var pos = m.Position;
+            q.ActiveMarkers = markers.Count;
+
+            // 区域圈标记 → 精确点位（一对一分配；未分配为 -1，退回圈心）
+            var spots = SpotData.Get(q.GameId, q.Sequence);
+            var spotIdx = AssignAreaSpots(q, markers, spots, territory);
+
+            float best = float.MaxValue;
+            for (var i = 0; i < markers.Count; i++)
+            {
+                var m = markers[i];
+                var pos = m.Pos;
                 var source = "marker(quest)";
-                var icon = m.IconId;
+                var icon = m.Icon;
                 var radius = m.Radius;
                 var objId = 0u;
-                if (m.Radius >= AreaMarkerRadius)
+                if (m.Area)
                 {
-                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, m.Position, m.Radius, out var spot))
+                    if (spotIdx[i] >= 0)
                     {
+                        var spot = spots[spotIdx[i]];
                         pos = spot.Position;
                         source = "spot(circle)";
                         icon = spot.DataId;
@@ -435,15 +458,106 @@ public static unsafe class QuestService
                     q.TargetIcon = icon;
                     q.TargetRadius = radius;
                     q.TargetObjectId = objId;
-                    found = true;
                 }
             }
+            return true;
         }
         catch (Exception e)
         {
             Plugin.Log.Warning($"[QuestNav] marker scan failed: {e.Message}");
+            return false;
         }
-        return found;
+    }
+
+    /// <summary>
+    /// 给每个区域圈标记分配一个互不重复的精确点位：圈内、以离圈心水平距离最小为目标，
+    /// 高度差仅作近似平手时的次级参考；允许某些标记不分配（代价惩罚项，退回圈心）。
+    /// 返回长度与 markers 相同的数组：值为点位在 spots 中的下标，未分配为 -1。
+    /// </summary>
+    private static int[] AssignAreaSpots(QuestEntry q, List<MarkerInfo> markers, SpotData.Spot[] spots, ushort territory)
+    {
+        var result = new int[markers.Count];
+        for (var i = 0; i < result.Length; i++) result[i] = -1;
+        if (spots.Length == 0) return result;
+
+        var areas = new List<int>();
+        for (var i = 0; i < markers.Count; i++)
+            if (markers[i].Area) areas.Add(i);
+        if (areas.Count == 0) return result;
+
+        const float FloorPenalty = 0.001f; // 高度差只做近似平手的次级参考
+        const float UnassignedPenalty = 1e6f; // 少匹配一个标记的惩罚，远大于任何真实距离
+        const int NodeBudget = 50000;
+
+        var options = new List<(int Spot, float Cost)>[areas.Count];
+        for (var a = 0; a < areas.Count; a++)
+        {
+            var m = markers[areas[a]];
+            var list = new List<(int Spot, float Cost)>();
+            var limit = m.Radius + 5f;
+            var limitSq = limit * limit;
+            for (var s = 0; s < spots.Length; s++)
+            {
+                var sp = spots[s];
+                if (sp.Territory != territory) continue;
+                var dx = sp.Position.X - m.Pos.X;
+                var dz = sp.Position.Z - m.Pos.Z;
+                var hSq = dx * dx + dz * dz;
+                if (hSq > limitSq) continue;
+                var h = MathF.Sqrt(hSq);
+                var v = MathF.Abs(sp.Position.Y - m.Pos.Y);
+                list.Add((s, h + v * FloorPenalty));
+            }
+            if (list.Count > 1) list.Sort((x, y) => x.Cost.CompareTo(y.Cost));
+            options[a] = list;
+        }
+
+        // 先处理候选最少的标记，回溯剪枝更高效
+        var order = new List<int>();
+        for (var a = 0; a < areas.Count; a++) if (options[a].Count > 0) order.Add(a);
+        if (order.Count == 0) return result;
+        order.Sort((x, y) => options[x].Count.CompareTo(options[y].Count));
+
+        var used = new bool[spots.Length];
+        var current = new int[areas.Count];
+        var best = new int[areas.Count];
+        for (var a = 0; a < best.Length; a++) best[a] = -1;
+        var bestTotal = float.MaxValue;
+        var nodes = 0;
+
+        void Dfs(int depth, float total)
+        {
+            if (nodes++ > NodeBudget) return;
+            if (depth == order.Count)
+            {
+                if (total < bestTotal)
+                {
+                    bestTotal = total;
+                    Array.Copy(current, best, current.Length);
+                }
+                return;
+            }
+            if (total >= bestTotal) return;
+
+            var a = order[depth];
+            foreach (var (spot, cost) in options[a])
+            {
+                if (used[spot]) continue;
+                used[spot] = true;
+                current[a] = spot;
+                Dfs(depth + 1, total + cost);
+                used[spot] = false;
+            }
+
+            // 允许该标记不分配，退回圈心（防止某个标记占不到点位时整组都匹配失败）
+            current[a] = -1;
+            Dfs(depth + 1, total + UnassignedPenalty);
+        }
+
+        Dfs(0, 0f);
+
+        for (var a = 0; a < areas.Count; a++) result[areas[a]] = best[a];
+        return result;
     }
 
     /// <summary>若目标来自 HUD 标记（没有对象 ID），用兜底点位表按位置反查该交互物的 DataId，
@@ -654,7 +768,7 @@ public static unsafe class QuestService
                 ResolveTarget(q);
                 var cand = GetCandidateTerritories(q);
                 var candText = cand.Count == 0 ? "[]" : "[" + string.Join(", ", cand.Select(c => c.Territory + (c.Pos.HasValue ? $"@({c.Pos.Value.X:F0},{c.Pos.Value.Z:F0})" : ""))) + "]";
-                sb.AppendLine($"Quest {q.Name} rowId={q.RowId}(0x{q.RowId:X}) gameId={q.GameId} msq={q.IsMsq} seq={q.Sequence} -> {(q.Target.HasValue ? $"{q.TargetSource} ({q.Target.Value.X:F1},{q.Target.Value.Y:F1},{q.Target.Value.Z:F1}) r={q.TargetRadius:F0} icon={q.TargetIcon} objId={q.TargetObjectId}" : "NO TARGET")} cand={candText}");
+                sb.AppendLine($"Quest {q.Name} rowId={q.RowId}(0x{q.RowId:X}) gameId={q.GameId} msq={q.IsMsq} seq={q.Sequence} markers={q.ActiveMarkers} -> {(q.Target.HasValue ? $"{q.TargetSource} ({q.Target.Value.X:F1},{q.Target.Value.Y:F1},{q.Target.Value.Z:F1}) r={q.TargetRadius:F0} icon={q.TargetIcon} objId={q.TargetObjectId}" : "NO TARGET")} cand={candText}");
             }
         }
         catch (Exception e)

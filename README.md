@@ -174,13 +174,14 @@ dotnet build -c Release
 2. **目标解析**（`QuestService.ResolveTarget`）：
    - 读 `AgentHUD.Instance()->MapMarkers`，只取 `DataId` / `ObjectiveId` 等于该任务 `QuestId` 且 `MapId` 为当前地图的标记。
    - 普通标记（半径很小/为 0）：直接使用游戏坐标，**保证多步骤任务一步步来**（先对话找 NPC，不会被后续区域点带偏）。
-   - 区域圈标记（半径 ≥ 20，对应游戏 `Level Type=51`）：从内嵌 `spots.json` 中取当前地图、落在该圈内且离**圈心**最近的精确交互点（同一序列有多个并行目标时，每个圈各自对应自己的点位，不会因为已完成目标的点位离玩家更近而选错）；没有记录才退回圈心。
-   - 同一任务多个并行标记：每个标记先按各自区域圈换算成实际目标点，再统一选离玩家最近的那个。
-   - 当前地图没有标记时：本地残余点位兜底 → 按任务名匹配标记 → 跨图候选（spots 所在图、`Quest.PlaceName`、`Quest.IssuerLocation`、同 Zone 小城区）。
+   - 区域圈标记（半径 ≥ 20，对应游戏 `Level Type=51`）：与内嵌 `spots.json` 中落在该圈内的精确点位做**一对一分配**（优先同层、离圈心最近），没有记录才退回圈心。
+   - 已完成的目标其 HUD 标记会消失；**只从当前活跃的标记解析目标**，因此已完成目标的点位不会进入候选。同一任务多个并行标记各自分配点位后，再统一选离玩家最近的那个。
+   - **点击“出发”时会现场重解析一次目标**（不依赖最近一次 700ms 刷新的缓存），多目标刚完成一个就立刻再点也不会跑回已完成点位；任务步骤推进重新规划时同样重新解析。
+   - 当前地图没有活跃标记时：本地残余点位兜底 → 按任务名匹配标记 → 跨图候选（spots 所在图、`Quest.PlaceName`、`Quest.IssuerLocation`、同 Zone 小城区）；走兜底时会在日志里记一条 `no active HUD marker; fallback target ...`。
 3. **启动寻路**（`NavService`）：
    - 本地目标：`MappingTheRealm.PathToArea(当前地图, 坐标, 半径 4m, false, 选项)`（任务标记常略偏离可行走网格，用区域方式避免 `goal off mesh`）。
    - 跨图候选：`PathToTerritory(目标地图)`；如果候选带精确坐标则调目标地图的 `PathToArea`（MTR 内部会先跨图再走到点）。
-   - 传给 MTR 的选项：`UseAethernet=true`、`UseAetherytes=AllowTeleport`、`UseChocoboPorter=false`、`PreferCheapest=true`、`ReplaceOwnRoute=true`、`QueueIfBusy=false`；坐骑/飞行/冲刺等其余项沿用 MTR 自己的配置。
+   - 传给 MTR 的选项：`UseAethernet=true`、`UseAetherytes=AllowTeleport`、`UseChocoboPorter=false`、`PreferCheapest=false`、`PreferFastest=true`、`ReplaceOwnRoute=true`、`QueueIfBusy=false`；坐骑/飞行/冲刺等其余项沿用 MTR 自己的配置。
 4. **移动与反馈**：
    - 轮询 MTR 返回的 `Task` 与 `GetNavigationStatus` 更新状态文案。
    - 手动移动、进入战斗、角色死亡、真正进入过场/对话、超时（300 秒）会调用 `MappingTheRealm.Stop` 取消。

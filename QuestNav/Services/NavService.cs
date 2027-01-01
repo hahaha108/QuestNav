@@ -73,6 +73,8 @@ public sealed class NavService
     private const float UnderwaterAreaRadius = 200f;
     /// <summary>常规寻路全部失败后的最后兜底：放大半径找一块离目标最近的可达地面（不预设目标在水下）。</summary>
     private const float WideAreaRadius = 60f;
+    /// <summary>GetBlockReason 在本地无目标且无跨图候选时返回的提示（Start 里遇到它会先重解析目标再判断）。</summary>
+    private const string NoTargetBlockReason = "目标不在本地图（找不到可前往的区域）";
     /// <summary>MTR 开始后一直停留在规划阶段（没有开始移动）超过该秒数则判定为目标不可达。</summary>
     private const double PlanningTimeoutSeconds = 15;
     /// <summary>等待地图网格加载（刚进图/切图后）的宽限时间。</summary>
@@ -159,7 +161,7 @@ public sealed class NavService
         if (Plugin.Condition[ConditionFlag.BoundByDuty] || Plugin.Condition[ConditionFlag.BoundByDuty56]) return "副本中不可用";
         if (Plugin.Condition[ConditionFlag.InCombat]) return "战斗中不可用";
         if (q == null) return "未选择任务";
-        if (!q.Target.HasValue && !QuestService.HasCandidateTargets(q)) return "目标不在本地图（找不到可前往的区域）";
+        if (!q.Target.HasValue && !QuestService.HasCandidateTargets(q)) return NoTargetBlockReason;
         return null;
     }
 
@@ -225,13 +227,30 @@ public sealed class NavService
     public bool Start(QuestEntry q)
     {
         var block = GetBlockReason(q);
-        if (block != null)
+        // 目标暂不可用也先现场重解析：可能刚好有目标完成/标记消失，重解析后才有准确结论。
+        // 其余阻塞原因（未登录/战斗中/MTR 不可用等）直接返回。
+        if (block != null && block != NoTargetBlockReason)
         {
             Status = block;
             return false;
         }
 
         if (State == NavState.Travelling) StopInternal("重新开始", false);
+
+        // 点击“出发”时按当前 HUD 标记现场重解析一次目标：多目标并行时只取仍然活跃的标记对应的点位，
+        // 已完成目标的点位不会被选中；同时避免使用最多 700ms 前的缓存结果。
+        QuestService.ResolveTarget(q);
+        if (q.ActiveMarkers == 0 && q.Target.HasValue)
+            Plugin.Log.Information($"[QuestNav] no active HUD marker; fallback target {q.TargetSource} {q.Target.Value}");
+        else
+            Plugin.Log.Information($"[QuestNav] start resolve -> {q.TargetSource} {q.Target} markers={q.ActiveMarkers} objId={q.TargetObjectId}");
+
+        block = GetBlockReason(q);
+        if (block != null)
+        {
+            Status = block;
+            return false;
+        }
 
         _quest = q;
         _plannedSequence = q.Sequence;
@@ -451,6 +470,8 @@ public sealed class NavService
         if (fresh.Sequence == _plannedSequence) return true;
 
         Plugin.Log.Information($"[QuestNav] quest sequence changed {_plannedSequence} -> {fresh.Sequence}, replanning");
+        // 步骤推进后按最新 HUD 标记重解析目标，避免用到刷新时残留的旧目标
+        QuestService.ResolveTarget(fresh);
         _plannedSequence = fresh.Sequence;
         _interactableTried = false;
         _underwaterRetryDone = false;
