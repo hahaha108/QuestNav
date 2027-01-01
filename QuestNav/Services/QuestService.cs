@@ -298,7 +298,7 @@ public static unsafe class QuestService
                 if (t.Type == 51 || t.Radius >= AreaMarkerRadius)
                 {
                     src = "todo(area)";
-                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, t.Position, t.Radius, me, out var spot))
+                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, t.Position, t.Radius, out var spot))
                     {
                         pos = spot.Position;
                         src = "spot(circle)";
@@ -415,7 +415,7 @@ public static unsafe class QuestService
                 var objId = 0u;
                 if (m.Radius >= AreaMarkerRadius)
                 {
-                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, m.Position, m.Radius, me, out var spot))
+                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, m.Position, m.Radius, out var spot))
                     {
                         pos = spot.Position;
                         source = "spot(circle)";
@@ -515,7 +515,7 @@ public static unsafe class QuestService
                 if (t.Type == 51 || t.Radius >= AreaMarkerRadius)
                 {
                     // 区域圈：用 spots 表里落在该圈内的精确点（离圈心最近的一个），而不是“第一个同 territory 的点”
-                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, (ushort)t.Territory, t.Position, t.Radius, t.Position, out var s))
+                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, (ushort)t.Territory, t.Position, t.Radius, out var s))
                         pos = s.Position;
                     else
                     {

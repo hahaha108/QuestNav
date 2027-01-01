@@ -9,7 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>QuestNav</AssemblyName>
     <RootNamespace>QuestNav</RootNamespace>
-    <Version>0.2.12.0</Version>
+    <Version>0.2.13.0</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>..\build\</OutputPath>
     <DebugType>none</DebugType>

@@ -174,8 +174,8 @@ dotnet build -c Release
 2. **目标解析**（`QuestService.ResolveTarget`）：
    - 读 `AgentHUD.Instance()->MapMarkers`，只取 `DataId` / `ObjectiveId` 等于该任务 `QuestId` 且 `MapId` 为当前地图的标记。
    - 普通标记（半径很小/为 0）：直接使用游戏坐标，**保证多步骤任务一步步来**（先对话找 NPC，不会被后续区域点带偏）。
-   - 区域圈标记（半径 ≥ 20，对应游戏 `Level Type=51`）：从内嵌 `spots.json` 中取当前地图、落在该圈内的精确交互点，选离玩家最近的；没有记录才退回圈心。
-   - 同一任务多个并行标记：每个标记先换算成实际目标点，再统一选离玩家最近的。
+   - 区域圈标记（半径 ≥ 20，对应游戏 `Level Type=51`）：从内嵌 `spots.json` 中取当前地图、落在该圈内且离**圈心**最近的精确交互点（同一序列有多个并行目标时，每个圈各自对应自己的点位，不会因为已完成目标的点位离玩家更近而选错）；没有记录才退回圈心。
+   - 同一任务多个并行标记：每个标记先按各自区域圈换算成实际目标点，再统一选离玩家最近的那个。
    - 当前地图没有标记时：本地残余点位兜底 → 按任务名匹配标记 → 跨图候选（spots 所在图、`Quest.PlaceName`、`Quest.IssuerLocation`、同 Zone 小城区）。
 3. **启动寻路**（`NavService`）：
    - 本地目标：`MappingTheRealm.PathToArea(当前地图, 坐标, 半径 4m, false, 选项)`（任务标记常略偏离可行走网格，用区域方式避免 `goal off mesh`）。
