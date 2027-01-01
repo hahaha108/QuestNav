@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.4.0",
+    "AssemblyVersion": "0.2.5.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.4/QuestNav-v0.2.4.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.4/QuestNav-v0.2.4.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.5/QuestNav-v0.2.5.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.5/QuestNav-v0.2.5.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.4：传给 MappingTheRealm 的路线偏好由「最便宜」改为「最快」，跨地图时不再为了省金币绕行以太网/飞艇/金碟等长路线，允许传送时会正常使用大水晶传送。包含 v0.2.3 的传送读条不中断修复。",
-    "LastUpdate": 1798771299
+    "Changelog": "v0.2.5：识别水下目标（水面射线检测）后，PathToArea 半径由 4m 放大到 200m，让 MappingTheRealm 选一块目标附近的可达陆地（通常是岸边）走过去；到达后提示距目标还有多远以及目标在水下多少米，请游过去并下潜。修复水下目标跨图段落地后本地寻路失败或假到达的问题。",
+    "LastUpdate": 1798785809
   }
 ]

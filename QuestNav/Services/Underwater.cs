@@ -1,0 +1,38 @@
+using System.Numerics;
+using FFXIVClientStructs.FFXIV.Common.Component.BGCollision;
+using Framework = FFXIVClientStructs.FFXIV.Client.System.Framework.Framework;
+
+namespace QuestNav.Services;
+
+/// <summary>
+/// 通过游戏碰撞检测判断某个目标点是否在水下：
+/// 从目标正上方 400m 向下打一条射线，若命中水面材质且命中点高于目标，则目标位于水下。
+/// 与 MappingTheRealm 的 DiveMovement.FindSurfaceAbove 使用同一水面材质。
+/// </summary>
+internal static unsafe class Underwater
+{
+    private const int WaterMaterial = 48128;
+
+    public static bool IsUnderwater(Vector3 pos)
+    {
+        try
+        {
+            var framework = Framework.Instance();
+            if (framework == null || framework->BGCollisionModule == null) return false;
+
+            var origin = pos + Vector3.UnitY * 400f;
+            var direction = -Vector3.UnitY;
+            RaycastHit hit;
+            var filter = new RaycastMaterialFilter { Mask = (uint)WaterMaterial, Value = (uint)WaterMaterial };
+            if (!framework->BGCollisionModule->RaycastMaterialFilter(&hit, &origin, &direction, 400f, -1, (int*)&filter))
+                return false;
+            if ((hit.Material & (uint)WaterMaterial) != (uint)WaterMaterial)
+                return false;
+            return hit.Point.Y > pos.Y + 1.5f;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}
