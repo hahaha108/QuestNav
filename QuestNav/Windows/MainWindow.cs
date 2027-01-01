@@ -58,7 +58,8 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         // ---- start/stop button ----
-        var block = nav.GetBlockReason(sel);
+        // 阻塞原因由 Plugin 每 700ms 刷新到缓存里，这里不每帧重算（避免每帧 IPC 与全表扫描）。
+        var block = nav.CachedBlockReason;
         if (traveling)
         {
             if (ImGui.Button("停止", new Vector2(ImGui.GetContentRegionAvail().X, 0)))

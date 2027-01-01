@@ -1,6 +1,9 @@
 using System.Numerics;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using Lumina.Excel;
+using Lumina.Excel.Sheets;
 
 namespace QuestNav.Services;
 
@@ -22,6 +25,18 @@ public sealed class QuestEntry
 
 public static unsafe class QuestService
 {
+    // ---------- Excel sheet 缓存（静态游戏数据，可长期缓存） ----------
+
+    private static ExcelSheet<Quest>? _questSheet;
+    private static ExcelSheet<Level>? _levelSheet;
+    private static ExcelSheet<TerritoryType>? _ttSheet;
+
+    private static ExcelSheet<Quest>? QuestSheet => _questSheet ??= Plugin.DataManager.GetExcelSheet<Quest>();
+    private static ExcelSheet<Level>? LevelSheet => _levelSheet ??= Plugin.DataManager.GetExcelSheet<Level>();
+    private static ExcelSheet<TerritoryType>? TtSheet => _ttSheet ??= Plugin.DataManager.GetExcelSheet<TerritoryType>();
+
+    // ---------- 任务元数据缓存（失败不写入，避免永久缓存错误结果） ----------
+
     private static readonly Dictionary<uint, (bool isMsq, string name)> QuestMetaCache = [];
 
     public static string GetQuestName(uint rowId)
@@ -37,38 +52,54 @@ public static unsafe class QuestService
         return QuestMetaCache.TryGetValue(rowId, out var meta) && meta.isMsq;
     }
 
+    private static bool ContainsCjk(string s)
+    {
+        foreach (var c in s)
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        return false;
+    }
+
+    /// <summary>读取任务名与主线标记。只有成功读到数据才写缓存；失败下次重试。</summary>
     private static void EnsureMeta(uint rowId)
     {
-        string name = "";
-        bool msq = false;
+        var sheet = QuestSheet;
+        if (sheet == null) return;
+
+        string name;
+        bool msq;
         try
         {
-            var sheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Quest>();
-            if (sheet != null)
+            var row = sheet.GetRow(rowId);
+            name = row.Name.ToString();
+
+            // 主线判定：优先用分类名（国服中文）；分类名不是中文时回退到 JournalCategory 行号范围。
+            msq = false;
+            try
             {
-                var row = sheet.GetRow(rowId);
-                name = row.Name.ToString();
-                try
+                var catName = row.JournalGenre.Value.JournalCategory.Value.Name.ToString();
+                if (catName.Contains("外传")) msq = false;
+                else if (catName.Contains("主线")) msq = true;
+                else if (!ContainsCjk(catName))
                 {
-                    var catName = row.JournalGenre.Value.JournalCategory.Value.Name.ToString();
-                    msq = catName.Contains("主线") && !catName.Contains("外传");
+                    // 非中文客户端：1..15 = 主线
+                    msq = row.JournalGenre.Value.JournalCategory.RowId is >= 1 and <= 15;
                 }
-                catch
-                {
-                    // fall back to JournalCategory id range (1..15 = MSQ)
-                    try { msq = row.JournalGenre.Value.JournalCategory.RowId is >= 1 and <= 15; } catch { }
-                }
+            }
+            catch
+            {
+                try { msq = row.JournalGenre.Value.JournalCategory.RowId is >= 1 and <= 15; } catch { }
             }
         }
         catch (Exception e)
         {
             Plugin.Log.Warning($"[QuestNav] EnsureMeta({rowId:X}) failed: {e.Message}");
+            return; // 不写缓存，下次重试
         }
 
         QuestMetaCache[rowId] = (msq, name);
     }
 
-    /// <summary>当前进行中的任务（含每日/支线），主线排前面。</summary>
+    /// <summary>当前进行中的任务（含每日/支线），主线排前面，其余保持游戏内顺序。</summary>
     public static List<QuestEntry> GetActiveQuests()
     {
         var list = new List<QuestEntry>();
@@ -92,61 +123,124 @@ public static unsafe class QuestService
             list.Add(e);
         }
 
-        // MSQ first, then by level desc? keep stable: msq first then name
-        return list.OrderByDescending(x => x.IsMsq).ThenBy(x => x.RowId).ToList();
+        // OrderByDescending 是稳定排序：主线优先，其余保留游戏内任务槽顺序（近似接取顺序）。
+        return list.OrderByDescending(x => x.IsMsq).ToList();
+    }
+
+    // ---------- TerritoryType 派生索引（静态数据，只建一次） ----------
+
+    private static Dictionary<uint, uint>? _territoryMap;                 // territory -> Map rowId
+    private static Dictionary<uint, List<uint>>? _territoriesByPlaceName; // PlaceName -> territories
+    private static Dictionary<uint, List<uint>>? _territoriesByZone;      // PlaceNameZone -> territories
+
+    private static void EnsureTerritoryIndex()
+    {
+        if (_territoryMap != null) return;
+        var sheet = TtSheet;
+        if (sheet == null) return;
+
+        var map = new Dictionary<uint, uint>();
+        var byPlace = new Dictionary<uint, List<uint>>();
+        var byZone = new Dictionary<uint, List<uint>>();
+        try
+        {
+            foreach (var tt in sheet)
+            {
+                if (tt.RowId == 0) continue;
+                try { map[tt.RowId] = tt.Map.RowId; } catch { }
+
+                try
+                {
+                    var p = tt.PlaceName.RowId;
+                    if (p != 0)
+                    {
+                        if (!byPlace.TryGetValue(p, out var l)) byPlace[p] = l = [];
+                        l.Add(tt.RowId);
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    var z = tt.PlaceNameZone.RowId;
+                    if (z != 0)
+                    {
+                        if (!byZone.TryGetValue(z, out var l2)) byZone[z] = l2 = [];
+                        l2.Add(tt.RowId);
+                    }
+                }
+                catch { }
+            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning($"[QuestNav] territory index build failed: {e.Message}");
+            return; // 下次重试
+        }
+
+        _territoriesByPlaceName = byPlace;
+        _territoriesByZone = byZone;
+        _territoryMap = map;
     }
 
     /// <summary>当前地图的 Map 行号（MapMarkerData.MapId 用）。</summary>
     private static uint GetCurrentMapId(ushort territory)
     {
-        try
-        {
-            var sheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>();
-            if (sheet != null)
-            {
-                var row = sheet.GetRow(territory);
-                return row.Map.RowId;
-            }
-        }
-        catch { }
+        EnsureTerritoryIndex();
+        if (_territoryMap != null && _territoryMap.TryGetValue(territory, out var m)) return m;
         return 0;
     }
 
     /// <summary>HUD 标记半径达到该值视为“区域圈”（游戏 Level Type=51 的圆圈，最小 101 左右）。</summary>
     private const float AreaMarkerRadius = 20f;
 
-    private readonly record struct TodoTarget(uint Territory, uint Map, Vector3 Position, byte Type, float Radius);
+    private readonly record struct TodoTarget(byte Sequence, uint Territory, uint Map, Vector3 Position, byte Type, float Radius);
+
+    private static readonly Dictionary<uint, List<TodoTarget>> TodoCache = [];
 
     /// <summary>
-    /// 读取游戏任务表 Quest.TodoParams 中当前步骤（ToDoCompleteSeq == 当前 Sequence）的目标位置。
-    /// 这是游戏自己给出的“当前步骤要去哪”，可能在其他地图（例如跨图找 NPC），比 PlaceName 猜测可靠。
+    /// 读取游戏任务表 Quest.TodoParams 的全部步骤目标位置（按 RowId 缓存，静态数据）。
+    /// 调用方按当前 Sequence 过滤。这是游戏自己给出的“当前步骤要去哪”，可能在其他地图。
     /// </summary>
-    private static List<TodoTarget> GetTodoTargets(QuestEntry q)
+    private static List<TodoTarget> GetAllTodoTargets(uint rowId)
     {
+        if (TodoCache.TryGetValue(rowId, out var cached)) return cached;
+
         var list = new List<TodoTarget>();
         try
         {
-            var questSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Quest>();
-            var levelSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Level>();
-            if (questSheet == null || levelSheet == null) return list;
-            var row = questSheet.GetRow(q.RowId);
+            var questSheet = QuestSheet;
+            var levelSheet = LevelSheet;
+            if (questSheet == null || levelSheet == null) return list; // 不缓存，下次重试
+            var row = questSheet.GetRow(rowId);
             foreach (var tp in row.TodoParams)
             {
-                if (tp.ToDoCompleteSeq != q.Sequence) continue;
                 foreach (var lr in tp.ToDoLocation)
                 {
                     if (lr.RowId == 0) continue;
                     var lv = levelSheet.GetRow(lr.RowId);
                     var terr = lv.Territory.RowId;
                     if (terr == 0) continue;
-                    list.Add(new TodoTarget(terr, lv.Map.RowId, new Vector3(lv.X, lv.Y, lv.Z), lv.Type, lv.Radius));
+                    list.Add(new TodoTarget(tp.ToDoCompleteSeq, terr, lv.Map.RowId, new Vector3(lv.X, lv.Y, lv.Z), lv.Type, lv.Radius));
                 }
             }
+            TodoCache[rowId] = list;
         }
         catch (Exception e)
         {
             Plugin.Log.Warning($"[QuestNav] TodoParams scan failed: {e.Message}");
         }
+        return list;
+    }
+
+    /// <summary>当前步骤（ToDoCompleteSeq == 当前 Sequence）的 TodoParams 目标。</summary>
+    private static List<TodoTarget> GetTodoTargets(QuestEntry q)
+    {
+        var all = GetAllTodoTargets(q.RowId);
+        if (all.Count == 0) return all;
+        var list = new List<TodoTarget>();
+        foreach (var t in all)
+            if (t.Sequence == q.Sequence) list.Add(t);
         return list;
     }
 
@@ -166,7 +260,7 @@ public static unsafe class QuestService
         var me = player.Position;
         var territory = curTerr;
         var mapId = GetCurrentMapId(territory);
-        var hud = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentHUD.Instance();
+        var hud = AgentHUD.Instance();
         if (hud == null) return;
 
         // 1) HUD map markers belonging to this quest: MapMarkerData.DataId == QuestWork.QuestId
@@ -174,52 +268,9 @@ public static unsafe class QuestService
         //    - 普通目标（半径 < 20）：标记本身就是精确点（NPC/物体等）；
         //    - 区域圈（半径 >= 20）：用 spots 表里落在该圈内、离玩家最近的精确点，找不到则用圈心。
         //    然后在这些实际目标点里选离玩家最近的一个（多目标优先去最近的）。
-        var foundMarker = false;
-        try
-        {
-            float best = float.MaxValue;
-            foreach (ref var m in hud->MapMarkers)
-            {
-                if (m.DataId != q.GameId && m.ObjectiveId != q.GameId) continue;
-                if (mapId != 0 && m.MapId != 0 && m.MapId != mapId) continue;
-
-                var pos = m.Position;
-                var source = "marker(quest)";
-                var icon = m.IconId;
-                var radius = m.Radius;
-                var objId = 0u;
-                if (m.Radius >= AreaMarkerRadius)
-                {
-                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, m.Position, m.Radius, me, out var spot))
-                    {
-                        pos = spot.Position;
-                        source = "spot(circle)";
-                        icon = spot.DataId;
-                        objId = spot.DataId;
-                        radius = 0;
-                    }
-                    else source = "marker(area)";
-                }
-
-                var d = Vector3.DistanceSquared(me, pos);
-                if (d < best)
-                {
-                    best = d;
-                    q.Target = pos;
-                    q.TargetSource = source;
-                    q.TargetIcon = icon;
-                    q.TargetRadius = radius;
-                    q.TargetObjectId = objId;
-                    foundMarker = true;
-                }
-            }
-        }
-        catch (Exception e)
-        {
-            Plugin.Log.Warning($"[QuestNav] marker scan failed: {e.Message}");
-        }
-
-        if (foundMarker)
+        //    MapId 过滤：先严格匹配当前地图；找不到时再放行 MapId==0 的标记（部分标记不带地图信息）。
+        if (ScanMarkers(q, hud, mapId, territory, me, strictMap: true)
+            || ScanMarkers(q, hud, mapId, territory, me, strictMap: false))
         {
             ResolveObjectId(q, territory);
             return;
@@ -299,32 +350,29 @@ public static unsafe class QuestService
 
         // 2) 退一步：仅接受 tooltip 文本与任务名完全相同的标记（不再按图标猜"最近的同类任务"，
         //    否则会把其它任务的 NPC 当成目标）。
-        if (q.Target == null)
+        try
         {
-            try
+            float best = float.MaxValue;
+            foreach (ref var m in hud->MapMarkers)
             {
-                float best = float.MaxValue;
-                foreach (ref var m in hud->MapMarkers)
+                if (m.DataId != 0 || m.ObjectiveId != 0) continue;
+                if (mapId != 0 && m.MapId != 0 && m.MapId != mapId) continue;
+                string tip;
+                try { tip = m.TooltipString == null ? "" : m.TooltipString->ToString().Trim(); } catch { continue; }
+                if (tip.Length == 0 || !string.Equals(tip, q.Name, StringComparison.Ordinal)) continue;
+                var d = Vector3.DistanceSquared(me, m.Position);
+                if (d < best)
                 {
-                    if (m.DataId != 0 || m.ObjectiveId != 0) continue;
-                    if (mapId != 0 && m.MapId != 0 && m.MapId != mapId) continue;
-                    string tip;
-                    try { tip = m.TooltipString == null ? "" : m.TooltipString->ToString().Trim(); } catch { continue; }
-                    if (tip.Length == 0 || !string.Equals(tip, q.Name, StringComparison.Ordinal)) continue;
-                    var d = Vector3.DistanceSquared(me, m.Position);
-                    if (d < best)
-                    {
-                        best = d;
-                        q.Target = m.Position;
-                        q.TargetSource = "marker(name)";
-                        q.TargetIcon = m.IconId;
-                    }
+                    best = d;
+                    q.Target = m.Position;
+                    q.TargetSource = "marker(name)";
+                    q.TargetIcon = m.IconId;
                 }
             }
-            catch (Exception e)
-            {
-                Plugin.Log.Warning($"[QuestNav] name marker scan failed: {e.Message}");
-            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning($"[QuestNav] name marker scan failed: {e.Message}");
         }
 
         // 3) 最后兜底：游戏数据没给出目标（HUD 标记/TodoParams/区域型 spots 都没有）时，
@@ -341,6 +389,63 @@ public static unsafe class QuestService
         ResolveObjectId(q, territory);
     }
 
+    /// <summary>扫描属于该任务的 HUD 标记并选出最近的实际目标点。strictMap=true 时只接受 MapId 与当前地图一致的标记。</summary>
+    private static bool ScanMarkers(QuestEntry q, AgentHUD* hud, uint mapId, ushort territory, Vector3 me, bool strictMap)
+    {
+        var found = false;
+        try
+        {
+            float best = float.MaxValue;
+            foreach (ref var m in hud->MapMarkers)
+            {
+                if (m.DataId != q.GameId && m.ObjectiveId != q.GameId) continue;
+                if (mapId != 0)
+                {
+                    if (strictMap)
+                    {
+                        if (m.MapId != mapId) continue;
+                    }
+                    else if (m.MapId != 0 && m.MapId != mapId) continue;
+                }
+
+                var pos = m.Position;
+                var source = "marker(quest)";
+                var icon = m.IconId;
+                var radius = m.Radius;
+                var objId = 0u;
+                if (m.Radius >= AreaMarkerRadius)
+                {
+                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, m.Position, m.Radius, me, out var spot))
+                    {
+                        pos = spot.Position;
+                        source = "spot(circle)";
+                        icon = spot.DataId;
+                        objId = spot.DataId;
+                        radius = 0;
+                    }
+                    else source = "marker(area)";
+                }
+
+                var d = Vector3.DistanceSquared(me, pos);
+                if (d < best)
+                {
+                    best = d;
+                    q.Target = pos;
+                    q.TargetSource = source;
+                    q.TargetIcon = icon;
+                    q.TargetRadius = radius;
+                    q.TargetObjectId = objId;
+                    found = true;
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning($"[QuestNav] marker scan failed: {e.Message}");
+        }
+        return found;
+    }
+
     /// <summary>若目标来自 HUD 标记（没有对象 ID），用兜底点位表按位置反查该交互物的 DataId，
     /// 供后续调用 MappingTheRealm.PathToInteractable 使用。</summary>
     private static void ResolveObjectId(QuestEntry q, ushort territory)
@@ -352,21 +457,37 @@ public static unsafe class QuestService
 
     // ---------- 跨图候选区域 ----------
 
-    private static readonly Dictionary<(uint RowId, byte Sequence, uint Current), List<(uint Territory, Vector3? Pos)>> CandidateCache = [];
+    private const double CandidateTtlSeconds = 120;
+    private const int CandidateCacheMax = 256;
+
+    private static readonly Dictionary<(uint RowId, byte Sequence, uint Current), (DateTime At, List<(uint Territory, Vector3? Pos)> List)> CandidateCache = [];
 
     public static bool HasCandidateTargets(QuestEntry q) => GetCandidateTerritories(q).Count > 0;
 
+    /// <summary>丢弃候选缓存（任务步骤变化或需要强制重算时调用）。</summary>
+    public static void InvalidateCandidates()
+    {
+        if (CandidateCache.Count > 0) CandidateCache.Clear();
+    }
+
     /// <summary>
     /// 目标不在当前地图时，按可信度列出可能所在的其他区域（territory）。
-    /// 依据：Quest.PlaceName（任务地点名）匹配 TerritoryType.PlaceName → 同 Zone 的其它城区（仅当该 Zone 很小，如三大主城城区）→ Quest.IssuerLocation（接取点 Level 行的 Territory + 坐标）。
+    /// 优先级：Quest.TodoParams 当前步骤目标 → 区域型 spots → Questionable 兜底点位
+    ///        → Quest.PlaceName 匹配 TerritoryType.PlaceName → Quest.IssuerLocation → 同 Zone 的其它城区。
     /// </summary>
     public static List<(uint Territory, Vector3? Pos)> GetCandidateTerritories(QuestEntry q)
     {
         var cur = (uint)Plugin.ClientState.TerritoryType;
         var key = (q.RowId, q.Sequence, cur);
-        if (CandidateCache.TryGetValue(key, out var cached)) return cached;
+        if (CandidateCache.TryGetValue(key, out var cached))
+        {
+            if ((DateTime.UtcNow - cached.At).TotalSeconds < CandidateTtlSeconds) return cached.List;
+            CandidateCache.Remove(key);
+        }
 
         var result = new List<(uint, Vector3?)>();
+        var curMap = GetCurrentMapId((ushort)cur);
+
         void Add(uint terr, Vector3? pos)
         {
             if (terr == 0 || terr == cur) return;
@@ -375,8 +496,16 @@ public static unsafe class QuestService
             result.Add((terr, pos));
         }
 
+        /// <summary>启发式候选（PlaceName / Zone 兄弟区域）：若与当前 territory 共用同一张 Map，
+        /// 说明只是同一张地图的副本区域，不是真正的跨图，直接跳过。</summary>
+        void AddHeuristic(uint terr, Vector3? pos)
+        {
+            if (terr == 0 || terr == cur) return;
+            if (curMap != 0 && GetCurrentMapId((ushort)terr) == curMap) return;
+            Add(terr, pos);
+        }
+
         // 0) 游戏任务表 TodoParams 给出的当前步骤目标（最权威，可能在其他地图；跨图优先用它）
-        var hasTodoTarget = false;
         try
         {
             foreach (var t in GetTodoTargets(q))
@@ -385,32 +514,26 @@ public static unsafe class QuestService
                 var pos = t.Position;
                 if (t.Type == 51 || t.Radius >= AreaMarkerRadius)
                 {
-                    // 区域圈：优先用 spots 表里同一目标地图的精确点
-                    foreach (var s in SpotData.Get(q.GameId, q.Sequence))
+                    // 区域圈：用 spots 表里落在该圈内的精确点（离圈心最近的一个），而不是“第一个同 territory 的点”
+                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, (ushort)t.Territory, t.Position, t.Radius, t.Position, out var s))
+                        pos = s.Position;
+                    else
                     {
-                        if (s.Territory == t.Territory)
+                        foreach (var s2 in SpotData.Get(q.GameId, q.Sequence))
                         {
-                            pos = s.Position;
-                            break;
+                            if (s2.Territory == t.Territory) { pos = s2.Position; break; }
                         }
                     }
                 }
                 Add(t.Territory, pos);
-                hasTodoTarget = true;
             }
         }
         catch (Exception e)
         {
             Plugin.Log.Warning($"[QuestNav] TodoParams cross-map target failed: {e.Message}");
         }
-        if (hasTodoTarget)
-        {
-            if (result.Count > 4) result.RemoveRange(4, result.Count - 4);
-            CandidateCache[key] = result;
-            return result;
-        }
 
-        // 0.5) 当前步骤是区域型、且 spots 表给出精确目标（可能在别的图，优先）
+        // 0.5) 当前步骤是区域型、且 spots 表给出精确目标（可能在别的图）
         try
         {
             foreach (var s in SpotData.Get(q.GameId, q.Sequence))
@@ -426,12 +549,15 @@ public static unsafe class QuestService
         }
         catch { }
 
+        // 0.8) 以上都不可达时，再退到启发式候选（PlaceName / 接取点 / 同 Zone 城区）。
+        //      注意：TodoParams 有目标时不再提前返回，这样权威目标走不通时仍有机会试其它候选。
         try
         {
-            var questSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Quest>();
-            var ttSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>();
-            var lvlSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Level>();
-            if (questSheet != null && ttSheet != null)
+            EnsureTerritoryIndex();
+            var questSheet = QuestSheet;
+            var ttSheet = TtSheet;
+            var lvlSheet = LevelSheet;
+            if (questSheet != null && ttSheet != null && _territoriesByPlaceName != null && _territoriesByZone != null)
             {
                 var row = questSheet.GetRow(q.RowId);
 
@@ -439,18 +565,8 @@ public static unsafe class QuestService
                 uint placeRow = 0;
                 try { placeRow = row.PlaceName.RowId; } catch { }
                 var byPlace = new List<uint>();
-                if (placeRow != 0)
-                {
-                    foreach (var tt in ttSheet)
-                    {
-                        try
-                        {
-                            if (tt.RowId != 0 && tt.PlaceName.RowId == placeRow) byPlace.Add(tt.RowId);
-                        }
-                        catch { }
-                    }
-                }
-                foreach (var t in byPlace) Add(t, null);
+                if (placeRow != 0 && _territoriesByPlaceName.TryGetValue(placeRow, out var pl)) byPlace.AddRange(pl);
+                foreach (var t in byPlace) AddHeuristic(t, null);
 
                 // 2) 接取点（IssuerLocation 指向一条 Level：带 Territory 与坐标）
                 uint? issuerTerr = null;
@@ -470,7 +586,7 @@ public static unsafe class QuestService
                     }
                 }
                 catch { }
-                if (issuerTerr is uint it) Add(it, issuerPos);
+                if (issuerTerr is uint it) AddHeuristic(it, issuerPos);
 
                 // 3) 同一 PlaceNameZone 的其它区域，仅当该 Zone 很小（主城城区：2~4 个区域）才采用
                 var zoneIds = new HashSet<uint>();
@@ -488,16 +604,10 @@ public static unsafe class QuestService
                 if (zoneIds.Count > 0)
                 {
                     var siblings = new List<uint>();
-                    foreach (var tt in ttSheet)
-                    {
-                        try
-                        {
-                            if (tt.RowId != 0 && zoneIds.Contains(tt.PlaceNameZone.RowId)) siblings.Add(tt.RowId);
-                        }
-                        catch { }
-                    }
+                    foreach (var z in zoneIds)
+                        if (_territoriesByZone.TryGetValue(z, out var l)) siblings.AddRange(l);
                     if (siblings.Count <= 4)
-                        foreach (var s in siblings) Add(s, null);
+                        foreach (var s in siblings) AddHeuristic(s, null);
                 }
             }
         }
@@ -506,8 +616,14 @@ public static unsafe class QuestService
             Plugin.Log.Warning($"[QuestNav] candidate territories failed: {e.Message}");
         }
 
-        if (result.Count > 4) result.RemoveRange(4, result.Count - 4);
-        CandidateCache[key] = result;
+        if (result.Count > 6) result.RemoveRange(6, result.Count - 6);
+
+        // 空结果不缓存：数据可能只是暂时没就绪，缓存空列表会让该步骤永久无候选。
+        if (result.Count > 0)
+        {
+            if (CandidateCache.Count >= CandidateCacheMax) CandidateCache.Clear();
+            CandidateCache[key] = (DateTime.UtcNow, result);
+        }
         return result;
     }
 
@@ -518,7 +634,7 @@ public static unsafe class QuestService
         try
         {
             sb.AppendLine($"Territory={Plugin.ClientState.TerritoryType} (0x{Plugin.ClientState.TerritoryType:X}) mapId={GetCurrentMapId((ushort)Plugin.ClientState.TerritoryType)}");
-            var hud = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentHUD.Instance();
+            var hud = AgentHUD.Instance();
             if (hud != null)
             {
                 var n = 0;

@@ -49,6 +49,7 @@ public sealed class Plugin : IDalamudPlugin
 
         _mainWindow = new MainWindow(this);
         _windowSystem.AddWindow(_mainWindow);
+        _mainWindow.IsOpen = Config.ShowWindow;
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
@@ -136,6 +137,17 @@ public sealed class Plugin : IDalamudPlugin
             if (newlyAccepted != null)
                 Log.Information($"[QuestNav] auto-selected newly accepted quest: {newlyAccepted.Name} ({newlyAccepted.RowId})");
         }
+
+        // 阻塞原因与跨图候选在这里算一次，UI 每帧只读缓存（避免每帧 IPC + 全表扫描）。
+        Nav.RefreshBlockReason(sel);
+
+        // 记住窗口开合状态（ShowWindow 配置项此前从未被使用）。
+        // 用户用窗口右上角关闭时也会走到这里。
+        if (Config.ShowWindow != _mainWindow.IsOpen)
+        {
+            Config.ShowWindow = _mainWindow.IsOpen;
+            Config.Save();
+        }
     }
 
     private void OnFrameworkUpdate(IFramework framework)
@@ -144,7 +156,8 @@ public sealed class Plugin : IDalamudPlugin
 
         try
         {
-            if ((DateTime.UtcNow - _lastRefresh).TotalMilliseconds > 700 || Quests.Count == 0)
+            // 固定 700ms 轮询。注意不要写成“任务列表为空时每帧刷新”，那会在没有任务时白白占用每帧开销。
+            if ((DateTime.UtcNow - _lastRefresh).TotalMilliseconds > 700)
             {
                 _lastRefresh = DateTime.UtcNow;
                 RefreshQuests();

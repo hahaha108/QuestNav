@@ -124,34 +124,45 @@ public static class SpotData
     /// <summary>
     /// 在候选点中挑选属于当前 HUD 区域圈（territory 相同、水平距离在圈内）且离玩家最近的点位。
     /// 用于“区域型目标”的精准定位；多区域/多候选点序列也能正确落到当前所选区域圈里。
+    /// 多层地形（塔、上下层）时优先选择与圈心同一高度层的点位，避免落到另一层楼。
     /// </summary>
     public static bool TryPickInCircle(ushort gameId, byte sequence, ushort territory, Vector3 center, float radius, Vector3 from, out Spot spot)
     {
         spot = default;
         var arr = Get(gameId, sequence);
         if (arr.Length == 0) return false;
-        var found = false;
-        float best = float.MaxValue;
-        foreach (var s in arr)
+
+        // 第一轮：要求与圈心高度差在容差内（同层）；第二轮：放宽到任意高度。
+        for (var pass = 0; pass < 2; pass++)
         {
-            if (s.Territory != territory) continue;
-            var dx = s.Position.X - center.X;
-            var dz = s.Position.Z - center.Z;
-            var d = dx * dx + dz * dz;
-            var limit = radius + 5f;
-            if (d > limit * limit) continue;
-            var dxp = s.Position.X - from.X;
-            var dzp = s.Position.Z - from.Z;
-            var dp = dxp * dxp + dzp * dzp;
-            if (dp < best)
+            var found = false;
+            float best = float.MaxValue;
+            foreach (var s in arr)
             {
-                best = dp;
-                spot = s;
-                found = true;
+                if (s.Territory != territory) continue;
+                var dx = s.Position.X - center.X;
+                var dz = s.Position.Z - center.Z;
+                var d = dx * dx + dz * dz;
+                var limit = radius + 5f;
+                if (d > limit * limit) continue;
+                if (pass == 0 && MathF.Abs(s.Position.Y - center.Y) > SameFloorTolerance) continue;
+                var dxp = s.Position.X - from.X;
+                var dzp = s.Position.Z - from.Z;
+                var dp = dxp * dxp + dzp * dzp;
+                if (dp < best)
+                {
+                    best = dp;
+                    spot = s;
+                    found = true;
+                }
             }
+            if (found) return true;
         }
-        return found;
+        return false;
     }
+
+    /// <summary>区域圈内“与圈心同层”的高度容差（米）。</summary>
+    private const float SameFloorTolerance = 12f;
 
     /// <summary>某个任务步骤的兜底点位（来自 Questionable 全部步骤，仅在游戏数据没给出目标时使用）。</summary>
     public static Spot[] GetFallback(ushort gameId, byte sequence)
