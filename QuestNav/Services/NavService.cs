@@ -44,7 +44,9 @@ public sealed class NavService
     private bool _crossArrivesAtTarget;
     private Vector3? _crossTargetPos;
     private bool _localUnderwater;
+    private bool _localIncludeHeight;
     private bool _underwaterRetryDone;
+    private bool _noHeightRetryDone;
     private uint _legTerritory;
     private DateTime _legStartedAt;
     private DateTime _playerMissingSince;
@@ -189,22 +191,24 @@ public sealed class NavService
         State = NavState.Travelling;
         StartedAt = DateTime.UtcNow;
         _underwaterRetryDone = false;
+        _noHeightRetryDone = false;
 
         if (q.Target.HasValue) return StartLocalLeg(q.Target.Value);
         return StartNextCandidateLeg();
     }
 
-    private bool StartLocalLeg(Vector3 pos, bool forceUnderwater = false)
+    private bool StartLocalLeg(Vector3 pos, bool forceUnderwater = false, bool? includeHeight = null)
     {
         var territory = (uint)Plugin.ClientState.TerritoryType;
         var probe = "";
         var underwater = forceUnderwater || Underwater.IsUnderwater(pos, out probe);
         var radius = underwater ? UnderwaterAreaRadius : LocalAreaRadius;
+        // 普通目标优先要求 3D 高度匹配（includeHeight=true），避免多层地形里走到目标正上方/正下方的错误楼层；
+        // 失败后再回退到旧的 includeHeight=false 逻辑。水下目标 MTR 到不了水下，保持忽略高度 + 放大半径。
+        var useHeight = !underwater && (includeHeight ?? true);
         try
         {
-            // 用 PathToArea（忽略高度）：任务标记坐标常常略偏离可行走网格，PathTo 会报 goal off mesh。
-            // 水下目标无法寻路到水下，半径放大到 200m，让 MTR 选一块离目标最近的可达陆地（通常是岸边）。
-            _task = _pathToArea.InvokeFunc(territory, pos, radius, false, BuildOptions());
+            _task = _pathToArea.InvokeFunc(territory, pos, radius, useHeight, BuildOptions());
         }
         catch (Exception e)
         {
@@ -217,11 +221,12 @@ public sealed class NavService
         _crossArrivesAtTarget = false;
         _crossTargetPos = null;
         _localUnderwater = underwater;
+        _localIncludeHeight = useHeight;
         _legTerritory = territory;
         Target = pos;
         _legStartedAt = DateTime.UtcNow;
         Status = underwater ? $"前往「{TargetQuestName}」附近最近可达处（水下目标）…" : $"前往「{TargetQuestName}」…";
-        Plugin.Log.Information($"[QuestNav] Start local -> {TargetQuestName} at {pos} (territory {territory}, underwater={underwater}, radius={radius}, forced={forceUnderwater}, probe={probe})");
+        Plugin.Log.Information($"[QuestNav] Start local -> {TargetQuestName} at {pos} (territory {territory}, underwater={underwater}, radius={radius}, includeHeight={useHeight}, forced={forceUnderwater}, probe={probe})");
         return true;
     }
 
@@ -280,7 +285,9 @@ public sealed class NavService
         _crossArrivesAtTarget = false;
         _crossTargetPos = null;
         _localUnderwater = false;
+        _localIncludeHeight = false;
         _underwaterRetryDone = false;
+        _noHeightRetryDone = false;
         _playerMissingSince = default;
         Plugin.Log.Information($"[QuestNav] Stop: {reason}");
         if (notify && !string.IsNullOrEmpty(reason))
@@ -359,12 +366,13 @@ public sealed class NavService
                 // 跨图 PathToArea 已经落到目标区域、但本地段走不通（例如目标在水下）：
                 // 改用本地寻路重试，届时会识别水下目标并放大半径。
                 if (_crossTargetPos is { } cp
-                    && (uint)Plugin.ClientState.TerritoryType == _legTerritory
-                    && LooksUnderwater(cp))
+                    && (uint)Plugin.ClientState.TerritoryType == _legTerritory)
                 {
-                    Plugin.Log.Information($"[QuestNav] cross leg failed after landing, retrying local underwater leg -> {cp}");
-                    _underwaterRetryDone = true;
-                    StartLocalLeg(cp, forceUnderwater: true);
+                    var forceUw = LooksUnderwater(cp);
+                    Plugin.Log.Information($"[QuestNav] cross leg failed after landing, retrying local leg -> {cp} (underwater={forceUw})");
+                    _underwaterRetryDone = forceUw;
+                    _noHeightRetryDone = false;
+                    StartLocalLeg(cp, forceUnderwater: forceUw);
                     return;
                 }
                 // 这条跨图路线走不通，试下一个候选区域
@@ -379,6 +387,17 @@ public sealed class NavService
                     Plugin.Log.Information($"[QuestNav] local route failed, retrying with underwater radius {UnderwaterAreaRadius} -> {tp}");
                     _underwaterRetryDone = true;
                     StartLocalLeg(tp, forceUnderwater: true);
+                    return;
+                }
+                // 严格要求高度的寻路失败：回退到旧逻辑（忽略高度）再试一次，兼容坐标略偏离地面的标记。
+                // 仅当目标附近 3D 半径内完全没有地面（0 个候选点，坐标略偏离网格）时才回退忽略高度；
+                // 如果是有地面但走不通（例如在另一层楼/悬崖下），不要回退去走上方的错误楼层。
+                if (_localIncludeHeight && !_noHeightRetryDone && Target is { } tp2
+                    && (ex?.Message?.Contains("from 0 ground candidate(s)") ?? false))
+                {
+                    Plugin.Log.Information($"[QuestNav] local strict-height route failed, retrying includeHeight=false -> {tp2}");
+                    _noHeightRetryDone = true;
+                    StartLocalLeg(tp2, includeHeight: false);
                     return;
                 }
                 StopInternal("寻路失败（可能无法到达）");
@@ -402,12 +421,13 @@ public sealed class NavService
                     // 目标在水下时，MTR 可能只走到目标正上方/附近的地面就判完成：
                     // 若高度差很大，改走本地寻路（识别水下后放大半径，送到最近可达陆地）。
                     if (_crossTargetPos is { } cp
-                        && LooksUnderwater(cp)
                         && MathF.Abs(player.Position.Y - cp.Y) > 8f)
                     {
-                        Plugin.Log.Information($"[QuestNav] cross leg ended above underwater target, switching to local underwater leg -> {cp}");
-                        _underwaterRetryDone = true;
-                        StartLocalLeg(cp, forceUnderwater: true);
+                        var forceUw = LooksUnderwater(cp);
+                        Plugin.Log.Information($"[QuestNav] cross leg ended far above/below target, switching to local leg -> {cp} (underwater={forceUw})");
+                        _underwaterRetryDone = forceUw;
+                        _noHeightRetryDone = false;
+                        StartLocalLeg(cp, forceUnderwater: forceUw);
                         return;
                     }
                     StopInternal($"已到达「{TargetQuestName}」附近");
@@ -455,13 +475,22 @@ public sealed class NavService
     /// <summary>本地路线结束时的提示：水下目标只送到最近可达陆地，明确告知还需自己游过去并下潜。</summary>
     private string LocalArrivalMessage(Vector3 playerPos)
     {
-        if (!_localUnderwater || !Target.HasValue)
+        if (!Target.HasValue)
             return $"已到达「{TargetQuestName}」附近";
 
         var t = Target.Value;
         var horizontal = HorizontalDistance(playerPos, t);
-        var below = MathF.Max(0f, playerPos.Y - t.Y);
-        return $"已到「{TargetQuestName}」附近最近可达处（距目标约 {horizontal:F0} 米，目标在下方约 {below:F0} 米，请游过去并下潜）";
+        if (_localUnderwater)
+        {
+            var below = MathF.Max(0f, playerPos.Y - t.Y);
+            return $"已到「{TargetQuestName}」附近最近可达处（距目标约 {horizontal:F0} 米，目标在下方约 {below:F0} 米，请游过去并下潜）";
+        }
+
+        // 普通目标：如果 MTR 只走到水平 4m 内但高度差很大，说明实际没到目标所在楼层，别误报已到达。
+        var gap = MathF.Abs(playerPos.Y - t.Y);
+        if (gap > 6f)
+            return $"已到「{TargetQuestName}」附近，但高度差约 {gap:F0} 米（目标可能在下方/另一层，请确认）";
+        return $"已到达「{TargetQuestName}」附近";
     }
 
     private void UpdateRunningStatus()

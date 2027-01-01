@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.7.0",
+    "AssemblyVersion": "0.2.8.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.7/QuestNav-v0.2.7.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.7/QuestNav-v0.2.7.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.8/QuestNav-v0.2.8.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.8/QuestNav-v0.2.8.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.7：新增 Questionable 全部步骤兜底点位表 fallback_spots.json（15963 个任务步骤 / 19670 个点位）。当 HUD 标记、游戏 TodoParams、区域型 spots 都没有给出目标时，最后使用当前 Sequence 的 Questionable 点位作为兜底，修复「他们的都城」seq4 这类只有场景交互物、游戏表无目标位置导致寻路失败的问题。",
-    "LastUpdate": 1798788662
+    "Changelog": "v0.2.8：本地普通目标改用 PathToArea(includeHeight=true) 优先按三维高度匹配，修复多层地形（如黑风海）里走到目标正上方/正下方的错误楼层；目标附近完全无地面时才回退旧的忽略高度逻辑。到达时会校验高度差，若仍有较大高度差则提示目标可能在下方/另一层，不再误报已到达。",
+    "LastUpdate": 1798789829
   }
 ]
