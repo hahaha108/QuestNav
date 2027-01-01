@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.11.0",
+    "AssemblyVersion": "0.2.12.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.11/QuestNav-v0.2.11.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.11/QuestNav-v0.2.11.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.12/QuestNav-v0.2.12.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.12/QuestNav-v0.2.12.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.11：稳定性与正确性大修。任务步骤推进时自动重新规划（不再走到上一步的旧目标），任务结束/放弃自动取消；手动移动检测要求游戏窗口在前台；水下判定改为必须有水面证据，避免把崖下/地下室误判成水下；总超时按整段计算；跨图段也做高度匹配；候选与任务元数据不再缓存失败结果；UI 每帧不再做 IPC 与全表扫描。",
-    "LastUpdate": 1798794056
+    "Changelog": "v0.2.12：补全区域型目标的精确点位。修复 spots.json 排除 CompleteQuest / SinglePlayerDuty 步骤导致部分区域型序列（只有完成点/副本入口一步）整体缺失、只能走到区域圈心的问题（如「杜丽雅夫人的请求」）；新增恢复 81 个区域型序列，任务步骤 2521→2602。",
+    "LastUpdate": 1798808054
   }
 ]
