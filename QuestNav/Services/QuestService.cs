@@ -114,6 +114,41 @@ public static unsafe class QuestService
     /// <summary>HUD 标记半径达到该值视为“区域圈”（游戏 Level Type=51 的圆圈，最小 101 左右）。</summary>
     private const float AreaMarkerRadius = 20f;
 
+    private readonly record struct TodoTarget(uint Territory, uint Map, Vector3 Position, byte Type, float Radius);
+
+    /// <summary>
+    /// 读取游戏任务表 Quest.TodoParams 中当前步骤（ToDoCompleteSeq == 当前 Sequence）的目标位置。
+    /// 这是游戏自己给出的“当前步骤要去哪”，可能在其他地图（例如跨图找 NPC），比 PlaceName 猜测可靠。
+    /// </summary>
+    private static List<TodoTarget> GetTodoTargets(QuestEntry q)
+    {
+        var list = new List<TodoTarget>();
+        try
+        {
+            var questSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Quest>();
+            var levelSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Level>();
+            if (questSheet == null || levelSheet == null) return list;
+            var row = questSheet.GetRow(q.RowId);
+            foreach (var tp in row.TodoParams)
+            {
+                if (tp.ToDoCompleteSeq != q.Sequence) continue;
+                foreach (var lr in tp.ToDoLocation)
+                {
+                    if (lr.RowId == 0) continue;
+                    var lv = levelSheet.GetRow(lr.RowId);
+                    var terr = lv.Territory.RowId;
+                    if (terr == 0) continue;
+                    list.Add(new TodoTarget(terr, lv.Map.RowId, new Vector3(lv.X, lv.Y, lv.Z), lv.Type, lv.Radius));
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning($"[QuestNav] TodoParams scan failed: {e.Message}");
+        }
+        return list;
+    }
+
     /// <summary>为任务在当前地图解析目标位置。多步骤任务以游戏当前步骤的 HUD 标记为准；仅区域型目标才查 spots 精确点位。</summary>
     public static void ResolveTarget(QuestEntry q)
     {
@@ -181,8 +216,61 @@ public static unsafe class QuestService
 
         if (foundMarker) return;
 
-        // 1.8) 当前地图没有该任务的 HUD 标记：若当前步骤是区域型且在本地图有精确点位，
-        //      用离玩家最近的点位兜底（标记缺失时仍能走到区域内正确位置）。
+        // 1.7) 当前地图没有该任务的 HUD 标记时，先用游戏任务表 TodoParams 给当前步骤的目标位置兜底
+        //      （包括区域圈与普通 NPC/物体目标；只取当前地图的目标）。
+        try
+        {
+            var bestD = float.MaxValue;
+            var foundTodo = false;
+            Vector3 bestPos = default;
+            var bestSrc = "";
+            var bestIcon = 0u;
+            var bestRadius = 0f;
+            foreach (var t in GetTodoTargets(q))
+            {
+                if (t.Territory != territory) continue;
+                var pos = t.Position;
+                var src = "todo(local)";
+                var icon = 0u;
+                var radius = 0f;
+                if (t.Type == 51 || t.Radius >= AreaMarkerRadius)
+                {
+                    src = "todo(area)";
+                    if (SpotData.TryPickInCircle(q.GameId, q.Sequence, territory, t.Position, t.Radius, me, out var spot))
+                    {
+                        pos = spot.Position;
+                        src = "spot(circle)";
+                        icon = spot.DataId;
+                    }
+                    else radius = t.Radius;
+                }
+                var d = Vector3.DistanceSquared(me, pos);
+                if (d < bestD)
+                {
+                    bestD = d;
+                    bestPos = pos;
+                    bestSrc = src;
+                    bestIcon = icon;
+                    bestRadius = radius;
+                    foundTodo = true;
+                }
+            }
+            if (foundTodo)
+            {
+                q.Target = bestPos;
+                q.TargetSource = bestSrc;
+                q.TargetIcon = bestIcon;
+                q.TargetRadius = bestRadius;
+                return;
+            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning($"[QuestNav] TodoParams local target failed: {e.Message}");
+        }
+
+        // 1.8) 当前步骤是区域型、且在本地图有精确点位时，用离玩家最近的点位兜底
+        //      （标记缺失时仍能走到区域内正确位置）。
         if (SpotData.TryPickNearest(q.GameId, q.Sequence, territory, me, out var localSpot))
         {
             q.Target = localSpot.Position;
@@ -248,7 +336,42 @@ public static unsafe class QuestService
             result.Add((terr, pos));
         }
 
-        // 0) 当前步骤是区域型、且 spots 表给出精确目标（可能在别的图，优先）
+        // 0) 游戏任务表 TodoParams 给出的当前步骤目标（最权威，可能在其他地图；跨图优先用它）
+        var hasTodoTarget = false;
+        try
+        {
+            foreach (var t in GetTodoTargets(q))
+            {
+                if (t.Territory == cur) continue;
+                var pos = t.Position;
+                if (t.Type == 51 || t.Radius >= AreaMarkerRadius)
+                {
+                    // 区域圈：优先用 spots 表里同一目标地图的精确点
+                    foreach (var s in SpotData.Get(q.GameId, q.Sequence))
+                    {
+                        if (s.Territory == t.Territory)
+                        {
+                            pos = s.Position;
+                            break;
+                        }
+                    }
+                }
+                Add(t.Territory, pos);
+                hasTodoTarget = true;
+            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning($"[QuestNav] TodoParams cross-map target failed: {e.Message}");
+        }
+        if (hasTodoTarget)
+        {
+            if (result.Count > 4) result.RemoveRange(4, result.Count - 4);
+            CandidateCache[key] = result;
+            return result;
+        }
+
+        // 0.5) 当前步骤是区域型、且 spots 表给出精确目标（可能在别的图，优先）
         try
         {
             foreach (var s in SpotData.Get(q.GameId, q.Sequence))
