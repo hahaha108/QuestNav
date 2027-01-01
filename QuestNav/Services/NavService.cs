@@ -17,6 +17,7 @@ public sealed class MtrMoveOptions
     public bool? UseAetherytes { get; set; }
     public bool? UseChocoboPorter { get; set; }
     public bool? PreferCheapest { get; set; }
+    public bool? PreferFastest { get; set; }
     public bool? ReplaceOwnRoute { get; set; }
     public bool? QueueIfBusy { get; set; }
 }
@@ -81,7 +82,8 @@ public sealed class NavService
             UseAethernet = true,
             UseAetherytes = Plugin.Instance?.Config?.AllowTeleport ?? false,
             UseChocoboPorter = false,
-            PreferCheapest = true,
+            PreferCheapest = false,
+            PreferFastest = true,
             ReplaceOwnRoute = true,
             QueueIfBusy = false,
         };
