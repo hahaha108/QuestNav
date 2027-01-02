@@ -519,7 +519,9 @@ public static unsafe class QuestService
         order.Sort((x, y) => options[x].Count.CompareTo(options[y].Count));
 
         var used = new bool[spots.Length];
+        // 未参与匹配（圈内没有候选点位）的标记必须保持 -1，否则会被误当成 spots[0]（可能恰好是已完成目标的点）。
         var current = new int[areas.Count];
+        for (var a = 0; a < current.Length; a++) current[a] = -1;
         var best = new int[areas.Count];
         for (var a = 0; a < best.Length; a++) best[a] = -1;
         var bestTotal = float.MaxValue;
