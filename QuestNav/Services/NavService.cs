@@ -684,10 +684,8 @@ public sealed class NavService
                 StartNextCandidateLeg();
                 return;
             }
-            // 规划超时也按失败回退链处理：先换 PathToArea，再失败放大半径找最近可达地面，而不是直接放弃。
-            try { _stop.InvokeAction(); }
-            catch (Exception e) { Plugin.Log.Debug(e, "[QuestNav] MappingTheRealm Stop failed"); }
-            if (TryLocalFallback(null)) return;
+            // 超时只说明等待 MTR 规划的时间到了：回退链会在 MTR 真正返回失败时自然触发，
+            // 这里直接停止，避免把同一个目标再换方式重跑一遍。
             StopInternal($"寻路规划超时（{planLimit:F0} 秒内未规划出路线，目标可能无法到达）");
             return;
         }
@@ -706,11 +704,11 @@ public sealed class NavService
     }
 
     /// <summary>
-    /// 本地寻路失败或规划超时后的回退链：PathToInteractable → PathToArea → 水下 200m 半径 →
+    /// 本地寻路失败（MTR 返回错误）后的回退链：PathToInteractable → PathToArea → 水下 200m 半径 →
     /// 忽略高度（仅 MTR 明确报无地面时）→ 60m 宽范围兜底。返回 true 表示已发起新的尝试。
+    /// 规划超时不走这里：超时只是给 MTR 更长的规划时间，超过上限就直接停止。
     /// </summary>
-    /// <param name="msg">MTR 报错信息；规划超时传 null（此时不做“无地面”判定）。</param>
-    private bool TryLocalFallback(string? msg)
+    private bool TryLocalFallback(string msg)
     {
         // PathToInteractable 失败：回退到 PathToArea 再试一次。
         if (_localUsedInteractable && Target is { } tpi)
@@ -730,7 +728,7 @@ public sealed class NavService
         }
         // 严格要求高度的寻路失败：仅当目标附近 3D 半径内完全没有地面时才回退忽略高度；
         // 如果是有地面但走不通（例如在另一层楼/悬崖下），不要回退去走上方的错误楼层。
-        if (msg != null && _localIncludeHeight && !_noHeightRetryDone && Target is { } tp2 && IsNoGroundError(msg))
+        if (_localIncludeHeight && !_noHeightRetryDone && Target is { } tp2 && IsNoGroundError(msg))
         {
             Plugin.Log.Information($"[QuestNav] local strict-height route failed ({msg}), retrying includeHeight=false -> {tp2}");
             _noHeightRetryDone = true;

@@ -181,7 +181,7 @@ dotnet build -c Release
 3. **启动寻路**（`NavService`）：
    - 本地目标：`MappingTheRealm.PathToArea(当前地图, 坐标, 半径 4m, false, 选项)`（任务标记常略偏离可行走网格，用区域方式避免 `goal off mesh`）。
    - 跨图候选：`PathToTerritory(目标地图)`；如果候选带精确坐标则调目标地图的 `PathToArea`（MTR 内部会先跨图再走到点）。
-   - 规划超时按起终点直线距离自适应：近距离 15 秒，每米 +0.025 秒，上限 45 秒（长距离/复杂地形 MTR 规划更耗时，不直接判死）；超时与失败一样走回退链：`PathToArea` → 忽略高度 → 60m 宽范围找最近可达地面。
+   - 规划超时按起终点直线距离自适应：近距离 15 秒，每米 +0.025 秒，上限 45 秒（长距离/复杂地形 MTR 规划更耗时）。规划超时只停止并提示，不重跑回退链；`PathToInteractable → PathToArea → 水下 200m → 忽略高度（仅 MTR 报无地面时）→ 60m 宽范围` 的回退链仍只在 MTR 返回寻路失败时触发。
    - 传给 MTR 的选项：`UseAethernet=true`、`UseAetherytes=AllowTeleport`、`UseChocoboPorter=false`、`PreferCheapest=false`、`PreferFastest=true`、`ReplaceOwnRoute=true`、`QueueIfBusy=false`；坐骑/飞行/冲刺等其余项沿用 MTR 自己的配置。
 4. **移动与反馈**：
    - 轮询 MTR 返回的 `Task` 与 `GetNavigationStatus` 更新状态文案。
