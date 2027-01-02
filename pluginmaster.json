@@ -6,7 +6,7 @@
     "Punchline": "一键自动走到任务目标（需要 MappingTheRealm）",
     "Description": "下拉选择进行中的任务（默认优先主线），按热键或点按钮自动走到任务目标点；支持区域型目标精确点位、多目标优先最近、跨地图自动前往、手动移动即停。寻路与移动由 MappingTheRealm（MTR）执行：请先安装并使用 MappingTheRealm。",
     "RepoUrl": "https://github.com/hahaha108/QuestNav",
-    "AssemblyVersion": "0.2.14.0",
+    "AssemblyVersion": "0.2.15.0",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -16,10 +16,10 @@
     ],
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.14/QuestNav-v0.2.14.zip",
-    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.14/QuestNav-v0.2.14.zip",
+    "DownloadLinkInstall": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.15/QuestNav-v0.2.15.zip",
+    "DownloadLinkUpdate": "https://github.com/hahaha108/QuestNav/releases/download/v0.2.15/QuestNav-v0.2.15.zip",
     "IconUrl": "https://raw.githubusercontent.com/hahaha108/QuestNav/main/images/icon.png",
-    "Changelog": "v0.2.14：多目标任务在点击“出发”时按当前活跃的 HUD 标记现场解析目标，只从仍然存在的标记分配精确点位（已完成目标的标记会消失，其点位不再入选）；多个并行标记与点位改为一对一分配，避免抢点或漏点。",
-    "LastUpdate": 1798815167
+    "Changelog": "v0.2.15：本地寻路规划超时改为按起终点直线距离自适应（15 秒起，每米 +0.025 秒，上限 45 秒），解决长距离/复杂地形目标（如黑风海洞穴深处）MTR 还在规划就被 15 秒超时中断的问题；规划超时也改为先走 PathToArea、忽略高度、60m 宽范围回退链，不再直接报错；超时日志补充上限、直线距离与状态。",
+    "LastUpdate": 1798868147
   }
 ]
