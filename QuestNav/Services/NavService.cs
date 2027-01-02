@@ -62,6 +62,7 @@ public sealed class NavService
     private bool _movementStarted;
     private uint _legTerritory;
     private DateTime _legStartedAt;
+    private float _legPlanDistance;
     private DateTime _playerMissingSince;
     private DateTime _stuckSince;
     private Vector3 _stuckPos;
@@ -75,8 +76,12 @@ public sealed class NavService
     private const float WideAreaRadius = 60f;
     /// <summary>GetBlockReason 在本地无目标且无跨图候选时返回的提示（Start 里遇到它会先重解析目标再判断）。</summary>
     private const string NoTargetBlockReason = "目标不在本地图（找不到可前往的区域）";
-    /// <summary>MTR 开始后一直停留在规划阶段（没有开始移动）超过该秒数则判定为目标不可达。</summary>
+    /// <summary>MTR 开始后一直停留在规划阶段（没有开始移动）超过该秒数则判定为目标不可达（近距离基准）。</summary>
     private const double PlanningTimeoutSeconds = 15;
+    /// <summary>规划超时随目标直线距离增加，每米增加 0.025 秒（长距离/复杂地形 MTR 规划耗时更长）。</summary>
+    private const double PlanningTimeoutSecondsPerMeter = 0.025;
+    /// <summary>规划超时上限；超过后仍无结果则走回退链或判定失败。</summary>
+    private const double PlanningTimeoutMaxSeconds = 45;
     /// <summary>等待地图网格加载（刚进图/切图后）的宽限时间。</summary>
     private const double MeshWaitTimeoutSeconds = 45;
     /// <summary>整个寻路过程（跨多段）的总超时。</summary>
@@ -331,6 +336,8 @@ public sealed class NavService
         _legTerritory = territory;
         Target = pos;
         _legStartedAt = DateTime.UtcNow;
+        var fromPos = Plugin.ObjectTable.LocalPlayer?.Position ?? pos;
+        _legPlanDistance = HorizontalDistance(fromPos, pos);
         Status = wantInteractable
             ? $"前往「{TargetQuestName}」（交互目标）…"
             : underwater ? $"前往「{TargetQuestName}」附近最近可达处（水下目标）…"
@@ -371,6 +378,7 @@ public sealed class NavService
             _stuckSince = default;
             _legTerritory = territory;
             _legStartedAt = DateTime.UtcNow;
+            _legPlanDistance = 0f;
             Target = null;
             Status = $"跨区域前往目标（区域 {territory}）…";
             Plugin.Log.Information($"[QuestNav] Start cross-zone leg -> territory {territory} pos={(pos.HasValue ? pos.Value.ToString() : "auto")} includeHeight=true");
@@ -609,40 +617,7 @@ public sealed class NavService
             }
             else
             {
-                // PathToInteractable 失败：回退到 PathToArea 再试一次。
-                if (_localUsedInteractable && Target is { } tpi)
-                {
-                    Plugin.Log.Information($"[QuestNav] PathToInteractable failed, falling back to PathToArea -> {tpi}");
-                    StartLocalLeg(tpi, includeHeight: true, useInteractable: false);
-                    return;
-                }
-                // 普通 4m 寻路失败：如果目标确实在水下，用 200m 半径重试一次，
-                // 让 MTR 在目标附近找一块可达陆地。
-                if (!_underwaterRetryDone && Target is { } tp && LooksUnderwater(tp, out var probe2))
-                {
-                    Plugin.Log.Information($"[QuestNav] local route failed, retrying with underwater radius {UnderwaterAreaRadius} -> {tp} (probe={probe2})");
-                    _underwaterRetryDone = true;
-                    StartLocalLeg(tp, forceUnderwater: true);
-                    return;
-                }
-                // 严格要求高度的寻路失败：仅当目标附近 3D 半径内完全没有地面时才回退忽略高度；
-                // 如果是有地面但走不通（例如在另一层楼/悬崖下），不要回退去走上方的错误楼层。
-                if (_localIncludeHeight && !_noHeightRetryDone && Target is { } tp2 && IsNoGroundError(msg))
-                {
-                    Plugin.Log.Information($"[QuestNav] local strict-height route failed ({msg}), retrying includeHeight=false -> {tp2}");
-                    _noHeightRetryDone = true;
-                    StartLocalLeg(tp2, includeHeight: false);
-                    return;
-                }
-                // 最后兜底：常规路线都走不通时，放大到 60m 找一块离目标最近的可达地面。
-                // 不预设目标在水下（可能是崖下、地下室、封闭区域等），提示里也不会谎称“请下潜”。
-                if (!_wideRetryDone && !_underwaterRetryDone && Target is { } tp3)
-                {
-                    Plugin.Log.Information($"[QuestNav] all normal attempts failed, retrying with wide radius {WideAreaRadius} -> {tp3}");
-                    _wideRetryDone = true;
-                    StartLocalLeg(tp3, includeHeight: false, useInteractable: false, forceRadius: WideAreaRadius);
-                    return;
-                }
+                if (TryLocalFallback(msg)) return;
                 StopInternal(string.IsNullOrEmpty(msg)
                     ? "寻路失败（可能无法到达）"
                     : $"寻路失败（可能无法到达）：{msg}");
@@ -698,15 +673,21 @@ public sealed class NavService
         UpdateRunningStatus(rawStatus);
         var elapsed = (DateTime.UtcNow - _legStartedAt).TotalSeconds;
         var waitingMesh = rawStatus.Trim().ToLowerInvariant().Contains("waitingformesh");
-        var planLimit = waitingMesh ? MeshWaitTimeoutSeconds : PlanningTimeoutSeconds;
+        // 规划超时按起终点直线距离自适应：近距离 15 秒，越远给得越多，上限 45 秒。
+        // MTR 对 1km 以上的复杂地形（跳跃/落差/多层）规划可能明显超过 15 秒，超时不应直接判死。
+        var planLimit = waitingMesh ? MeshWaitTimeoutSeconds : PlanningLimitForDistance(_legPlanDistance);
         if (!_movementStarted && elapsed > planLimit)
         {
-            Plugin.Log.Warning($"[QuestNav] planning timeout after {elapsed:F1}s (crossLeg={_crossLeg}, status='{rawStatus}')");
+            Plugin.Log.Warning($"[QuestNav] planning timeout after {elapsed:F1}s (limit={planLimit:F1}s, distance={_legPlanDistance:F0}m, crossLeg={_crossLeg}, status='{rawStatus}')");
             if (_crossLeg)
             {
                 StartNextCandidateLeg();
                 return;
             }
+            // 规划超时也按失败回退链处理：先换 PathToArea，再失败放大半径找最近可达地面，而不是直接放弃。
+            try { _stop.InvokeAction(); }
+            catch (Exception e) { Plugin.Log.Debug(e, "[QuestNav] MappingTheRealm Stop failed"); }
+            if (TryLocalFallback(null)) return;
             StopInternal($"寻路规划超时（{planLimit:F0} 秒内未规划出路线，目标可能无法到达）");
             return;
         }
@@ -715,6 +696,57 @@ public sealed class NavService
             StopInternal("寻路超时，已取消");
             return;
         }
+    }
+
+    /// <summary>按起终点直线距离计算本地规划超时：15 秒起步，每米 +0.025 秒，最多 45 秒。</summary>
+    private static double PlanningLimitForDistance(float distance)
+    {
+        var extra = Math.Max(0f, distance) * PlanningTimeoutSecondsPerMeter;
+        return Math.Min(PlanningTimeoutMaxSeconds, PlanningTimeoutSeconds + extra);
+    }
+
+    /// <summary>
+    /// 本地寻路失败或规划超时后的回退链：PathToInteractable → PathToArea → 水下 200m 半径 →
+    /// 忽略高度（仅 MTR 明确报无地面时）→ 60m 宽范围兜底。返回 true 表示已发起新的尝试。
+    /// </summary>
+    /// <param name="msg">MTR 报错信息；规划超时传 null（此时不做“无地面”判定）。</param>
+    private bool TryLocalFallback(string? msg)
+    {
+        // PathToInteractable 失败：回退到 PathToArea 再试一次。
+        if (_localUsedInteractable && Target is { } tpi)
+        {
+            Plugin.Log.Information($"[QuestNav] PathToInteractable failed, falling back to PathToArea -> {tpi}");
+            StartLocalLeg(tpi, includeHeight: true, useInteractable: false);
+            return true;
+        }
+        // 普通 4m 寻路失败：如果目标确实在水下，用 200m 半径重试一次，
+        // 让 MTR 在目标附近找一块可达陆地。
+        if (!_underwaterRetryDone && Target is { } tp && LooksUnderwater(tp, out var probe2))
+        {
+            Plugin.Log.Information($"[QuestNav] local route failed, retrying with underwater radius {UnderwaterAreaRadius} -> {tp} (probe={probe2})");
+            _underwaterRetryDone = true;
+            StartLocalLeg(tp, forceUnderwater: true);
+            return true;
+        }
+        // 严格要求高度的寻路失败：仅当目标附近 3D 半径内完全没有地面时才回退忽略高度；
+        // 如果是有地面但走不通（例如在另一层楼/悬崖下），不要回退去走上方的错误楼层。
+        if (msg != null && _localIncludeHeight && !_noHeightRetryDone && Target is { } tp2 && IsNoGroundError(msg))
+        {
+            Plugin.Log.Information($"[QuestNav] local strict-height route failed ({msg}), retrying includeHeight=false -> {tp2}");
+            _noHeightRetryDone = true;
+            StartLocalLeg(tp2, includeHeight: false);
+            return true;
+        }
+        // 最后兜底：常规路线都走不通时，放大到 60m 找一块离目标最近的可达地面。
+        // 不预设目标在水下（可能是崖下、地下室、封闭区域等），提示里也不会谎称“请下潜”。
+        if (!_wideRetryDone && !_underwaterRetryDone && Target is { } tp3)
+        {
+            Plugin.Log.Information($"[QuestNav] all normal attempts failed, retrying with wide radius {WideAreaRadius} -> {tp3}");
+            _wideRetryDone = true;
+            StartLocalLeg(tp3, includeHeight: false, useInteractable: false, forceRadius: WideAreaRadius);
+            return true;
+        }
+        return false;
     }
 
     /// <summary>MTR 报错是否表示“目标附近完全没有地面/网格”（可以安全地回退到忽略高度）。</summary>
